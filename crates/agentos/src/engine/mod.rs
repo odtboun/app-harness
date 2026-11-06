@@ -389,10 +389,13 @@ impl RunCtx {
     }
 
     pub async fn assert_not_canceled(&self) -> Result<(), AppError> {
-        let status: Option<String> =
-            sqlx::query_scalar("select status from runs where id = $1").bind(self.run.id)
-                .fetch_optional(&self.pool)
-                .await?;
+        // scoped read: an unscoped query is filtered by RLS and would always look "not canceled"
+        let mut tx = db::begin(&self.pool, &self.tenant).await?;
+        let status: Option<String> = sqlx::query_scalar("select status from runs where id = $1")
+            .bind(self.run.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        tx.commit().await?;
         if status.as_deref() == Some("canceled") {
             return Err(AppError::Conflict("run canceled".into()));
         }

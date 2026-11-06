@@ -120,7 +120,7 @@ async fn execute(
                     wake_at = null, waiting_on = null,
                     cost_micros = cost_micros + $4, tokens_in = tokens_in + $5,
                     tokens_out = tokens_out + $6, error = null
-                 where id = $1 and lease_owner = $2 and lease_epoch = $7",
+                 where id = $1 and lease_owner = $2 and lease_epoch = $7 and status = 'running'",
             )
             .bind(run_id)
             .bind(worker)
@@ -159,7 +159,7 @@ async fn execute(
                 sqlx::query(
                     "update runs set status = 'waiting', waiting_on = $3, wake_at = $4,
                         updated_at = now(), lease_owner = null, lease_expires_at = null
-                     where id = $1 and lease_owner = $2 and lease_epoch = $5",
+                     where id = $1 and lease_owner = $2 and lease_epoch = $5 and status = 'running'",
                 )
                 .bind(run_id)
                 .bind(worker)
@@ -187,7 +187,7 @@ async fn execute(
                 sqlx::query(
                     "update runs set status = 'failed', error = $3, finished_at = now(),
                         updated_at = now(), attempts = $4, lease_owner = null, lease_expires_at = null
-                     where id = $1 and lease_owner = $2 and lease_epoch = $5",
+                     where id = $1 and lease_owner = $2 and lease_epoch = $5 and status = 'running'",
                 )
                 .bind(run_id)
                 .bind(worker)
@@ -215,7 +215,7 @@ async fn execute(
                     "update runs set status = 'queued', error = $3, attempts = $4,
                         wake_at = now() + ($5 || ' seconds')::interval,
                         updated_at = now(), lease_owner = null, lease_expires_at = null
-                     where id = $1 and lease_owner = $2 and lease_epoch = $6",
+                     where id = $1 and lease_owner = $2 and lease_epoch = $6 and status = 'running'",
                 )
                 .bind(run_id)
                 .bind(worker)

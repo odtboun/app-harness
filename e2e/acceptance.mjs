@@ -427,6 +427,21 @@ async function main() {
   });
   check("an approval cannot resurrect a canceled run", revive.status === 409, `status=${revive.status}`);
 
+  // cancel while the worker is actively executing, not while it is parked
+  const midRun = await a.createRun("studio_job", { prompt: "cancel mid-flight" });
+  await until(async () => {
+    const d = await a.getRun(midRun.runId);
+    return d.steps.some((x) => x.name === "generate" && x.status === "started");
+  }, { label: "mid-flight run to start" });
+  await a.cancel(midRun.runId);
+  await sleep(5000);
+  const afterCancel = await a.getRun(midRun.runId);
+  check(
+    "canceling a run mid-execution is honoured and stays canceled",
+    afterCancel.run.status === "canceled" && afterCancel.sideEffects.length === 0,
+    `status=${afterCancel.run.status}`
+  );
+
   // stream through a backend restart: journal is the only source of truth
   const resumeRun = await a.createRun("chat", { message: "stream through a backend restart" });
   let seenSeq = 0;

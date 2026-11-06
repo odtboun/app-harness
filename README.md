@@ -16,7 +16,7 @@ ad accounts actually need.
 ```bash
 make setup    # node deps + SDK build + cargo build
 make dev      # postgres, minio(S3), migrations, 2 demo apps, API, worker, signal sink
-make e2e      # 37 acceptance checks, incl. killing the worker mid-job
+make e2e      # 38 acceptance checks, incl. killing the worker mid-job
 make ios      # demo app in the iOS simulator     (android: make android)
 ```
 
@@ -118,7 +118,7 @@ Sign in with two different user ids to see the isolation proof — the second us
 ## Prove it
 
 ```bash
-make e2e           # native: 37 checks, ~2.5 min
+make e2e           # native: 38 checks, ~2.5 min
 make e2e-docker    # container path: 9 checks, includes killing the worker *container*
 ```
 
