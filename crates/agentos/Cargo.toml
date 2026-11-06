@@ -1,0 +1,49 @@
+[package]
+name = "agentos"
+version = "0.1.0"
+edition = "2021"
+description = "AgentOS runtime: durable, isolated, mobile-first execution layer for AI apps"
+
+[[bin]]
+name = "agentos"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+sqlx = { version = "0.8", default-features = false, features = [
+  "runtime-tokio",
+  "macros",
+  "tls-rustls",
+  "postgres",
+  "uuid",
+  "chrono",
+  "json",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = [
+  "json",
+  "stream",
+  "rustls-tls",
+] }
+futures-util = "0.3"
+jsonwebtoken = "9"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dotenvy = "0.15"
+anyhow = "1"
+thiserror = "2"
+async-trait = "0.1"
+flate2 = "1"
+clap = { version = "4", features = ["derive", "env"] }
+object_store = { version = "0.12", features = ["aws"] }
+bytes = "1"

@@ -1,0 +1,106 @@
+use axum::routing::{get, post};
+use axum::Router;
+use serde_json::json;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+
+use crate::config::Config;
+use crate::state::AppState;
+
+pub mod admin;
+pub mod artifacts;
+pub mod events;
+pub mod ledger;
+pub mod memory;
+pub mod notifications;
+pub mod runs;
+pub mod session;
+pub mod usage;
+
+pub fn router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any)
+        .expose_headers(Any);
+
+    Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/runtime/version", get(version))
+        .route("/v1/session", post(session::create))
+        .route("/v1/runs", post(runs::create).get(runs::list))
+        .route("/v1/runs/{id}", get(runs::get_one))
+        .route("/v1/runs/{id}/events", get(runs::events))
+        .route("/v1/runs/{id}/approve", post(runs::approve))
+        .route("/v1/runs/{id}/cancel", post(runs::cancel))
+        .route("/v1/artifacts/{id}", get(artifacts::get_one))
+        .route("/v1/memory", get(memory::list).post(memory::upsert))
+        .route("/v1/memory/{key}", axum::routing::delete(memory::remove))
+        .route("/v1/ledger", get(ledger::list))
+        .route("/v1/usage", get(usage::summary))
+        .route("/v1/events", post(events::ingest))
+        .route("/v1/notifications", get(notifications::list))
+        .route("/v1/notifications/{id}/read", post(notifications::read))
+        .route("/v1/devices", post(notifications::register_device))
+        .route("/v1/admin/apps", post(admin::create_app))
+        .route(
+            "/v1/admin/apps/{id}",
+            get(admin::get_app).patch(admin::patch_app),
+        )
+        .route("/v1/admin/apps/{id}/rotate-keys", post(admin::rotate_keys))
+        .route("/v1/admin/apps/{id}/overview", get(admin::overview))
+        .route("/v1/admin/apps/{id}/signals", get(admin::signals))
+        .layer(TraceLayer::new_for_http())
+        .layer(cors)
+        .with_state(state)
+}
+
+/// Build the shared runtime state (pool, providers, blob store).
+pub async fn bootstrap(cfg: Config) -> anyhow::Result<AppState> {
+    let pool = crate::db::connect(&cfg.database_url).await?;
+    let llm: std::sync::Arc<dyn crate::providers::llm::Llm> = if cfg.llm_is_live() {
+        std::sync::Arc::new(crate::providers::llm::OpenRouter::new(cfg.clone()))
+    } else {
+        std::sync::Arc::new(crate::providers::llm::MockLlm::new(cfg.clone()))
+    };
+    let media: std::sync::Arc<dyn crate::providers::media::Media> = if cfg.media_is_live() {
+        std::sync::Arc::new(crate::providers::media::Fal::new(cfg.clone()))
+    } else {
+        std::sync::Arc::new(crate::providers::media::MockMedia::new(cfg.clone()))
+    };
+    let blobs = crate::blobs::build(&cfg).await;
+    Ok(AppState {
+        cfg: std::sync::Arc::new(cfg),
+        pool,
+        llm,
+        media,
+        blobs,
+    })
+}
+
+async fn version() -> axum::Json<serde_json::Value> {
+    axum::Json(json!({
+        "name": "agentos",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+async fn health(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::Json<serde_json::Value> {
+    let db_ok: bool = sqlx::query_scalar("select 1")
+        .fetch_one(&state.pool)
+        .await
+        .map(|v: i32| v == 1)
+        .unwrap_or(false);
+    axum::Json(json!({
+        "ok": db_ok,
+        "db": db_ok,
+        "llm_provider": state.llm.provider_name(),
+        "media_provider": state.media.provider_name(),
+        "blob_backend": state.blobs.backend(),
+        "live_llm": state.cfg.llm_is_live(),
+        "live_media": state.cfg.media_is_live(),
+        "signal_sink": state.cfg.signal_webhook.is_some(),
+    }))
+}
