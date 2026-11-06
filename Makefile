@@ -55,6 +55,8 @@ clean-reset:
 	@./target/debug/agentos seed --reset >/dev/null && echo "demo apps reset"
 
 up:
+	@# docker path needs a daemon; colima is the one installed here (no Docker Desktop)
+	@docker info >/dev/null 2>&1 || (echo "starting colima…" && colima start --vm-type vz --cpu 4 --memory 6)
 	@docker compose up -d --build
 	@echo "waiting for api…"
 	@for i in $$(seq 1 60); do curl -sf -o /dev/null http://localhost:8080/v1/health && break; sleep 2; done
