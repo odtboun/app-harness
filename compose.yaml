@@ -107,6 +107,9 @@ services:
   worker:
     build: .
     command: ["agentos", "worker"]
+    # a worker serves no HTTP, so the image's API healthcheck does not apply
+    healthcheck:
+      disable: true
     environment:
       DATABASE_URL: postgres://agentos_app:agentos_app@postgres:5432/agentos
       JWT_SECRET: dev-only-jwt-secret-change-me
@@ -136,6 +139,7 @@ services:
     command: ["node", "scripts/signal-sink.mjs"]
     environment:
       SINK_PORT: "8099"
+      SINK_HOST: 0.0.0.0
     volumes:
       - ./scripts:/app/scripts:ro
       - sinkdata:/app/.data

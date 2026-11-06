@@ -89,5 +89,17 @@ check("artifact served back out of floci S3", img.ok && img.headers.get("content
 const ledger = await s.ledger({ verify: true });
 check("ledger chain verifies in the container DB", ledger.verification?.valid === true, `${ledger.verification?.checked} links`);
 
+// conversion signals must cross the container network to the sink exactly once
+const dedupKey = `docker:first_purchase:${Date.now().toString(36)}`;
+await s.emitEvent("first_purchase", { value: 4.99 }, dedupKey);
+await s.emitEvent("first_purchase", { value: 4.99 }, dedupKey);
+const delivered = await until(async () => {
+  const res = await fetch("http://127.0.0.1:8099/events");
+  const body = await res.json();
+  const hits = body.events.filter((e) => e.eventId === dedupKey);
+  return hits.length === 1 ? hits : null;
+}, { timeout: 40_000, label: "signal delivery to the sink container" });
+check("conversion event delivered to the sink container exactly once", delivered.length === 1, dedupKey);
+
 console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — docker smoke\n`);
 process.exit(failures === 0 ? 0 : 1);
