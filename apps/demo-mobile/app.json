@@ -7,7 +7,6 @@
     "icon": "./assets/icon.png",
     "scheme": "agentos",
     "userInterfaceStyle": "dark",
-    "newArchEnabled": true,
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "dev.agentos.demo"
