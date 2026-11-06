@@ -30,6 +30,29 @@ enum Command {
         #[arg(long, default_value = "http://localhost:8080")]
         api: String,
     },
+    /// Workbench: create/inspect apps, edit config, rotate keys (control API client)
+    Apps {
+        #[command(subcommand)]
+        cmd: agentos::workbench::AppsCmd,
+        #[arg(long, env = "AGENTOS_API", default_value = "http://localhost:8080")]
+        api: String,
+        #[arg(long, env = "ADMIN_KEY", default_value = "")]
+        admin_key: String,
+    },
+    /// Workbench: app-wide run list (every user)
+    Runs {
+        #[command(flatten)]
+        args: agentos::workbench::RunsArgs,
+        #[arg(long, env = "AGENTOS_API", default_value = "http://localhost:8080")]
+        api: String,
+    },
+    /// Workbench: app-wide audit ledger, with chain verification
+    Ledger {
+        #[command(flatten)]
+        args: agentos::workbench::LedgerArgs,
+        #[arg(long, env = "AGENTOS_API", default_value = "http://localhost:8080")]
+        api: String,
+    },
 }
 
 #[tokio::main]
@@ -93,6 +116,13 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Doctor => doctor(&cfg).await?,
         Command::Demo { api } => demo(&cfg, &api).await?,
+        Command::Apps {
+            cmd,
+            api,
+            admin_key,
+        } => agentos::workbench::apps(cmd, &api, &admin_key).await?,
+        Command::Runs { args, api } => agentos::workbench::runs(args, &api).await?,
+        Command::Ledger { args, api } => agentos::workbench::ledger(args, &api).await?,
     }
     Ok(())
 }

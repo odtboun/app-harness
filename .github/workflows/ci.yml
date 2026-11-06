@@ -63,7 +63,7 @@ jobs:
           (cd apps/demo-mobile && npx tsc --noEmit)
 
   e2e:
-    name: acceptance (39 checks)
+    name: runtime + workbench suites
     runs-on: ubuntu-24.04
     needs: checks
     services:

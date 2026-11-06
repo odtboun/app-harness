@@ -1,4 +1,4 @@
-.PHONY: help setup dev stop seed migrate build e2e e2e-docker doctor clean-reset ios android up down logs keys docker-keys
+.PHONY: help setup dev stop seed migrate build e2e e2e-workbench e2e-docker doctor clean-reset ios android up down logs keys docker-keys
 
 help:
 	@echo "first run:   make setup && make dev"
@@ -6,7 +6,8 @@ help:
 	@echo "make setup    install node deps + build the SDK and the Rust binaries"
 	@echo "make dev      boot the native sandbox (postgres, minio, api, worker, sink)"
 	@echo "make stop     stop api + worker + sink"
-	@echo "make e2e      39 acceptance checks (kill/restart, retry, stream reconnect, isolation)"
+	@echo "make e2e      39 runtime checks (kill/restart, retry, stream reconnect, isolation)"
+	@echo "make e2e-workbench  16 control-plane checks (apps, keys, audit, rotation, CLI)"
 	@echo "make ios      open the demo app in the iOS simulator (Android: make android)"
 	@echo "make doctor   check local wiring"
 	@echo "make seed     re-seed demo apps and rewrite client keys"
@@ -47,6 +48,9 @@ seed:
 e2e:
 	@npm --prefix packages/sdk run build
 	@node e2e/acceptance.mjs
+
+e2e-workbench:
+	@node e2e/workbench.mjs
 
 e2e-docker:
 	@npm --prefix packages/sdk run build

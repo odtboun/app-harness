@@ -84,7 +84,7 @@ pub async fn list(
         .collect();
 
     let verification = if q.verify.unwrap_or(0) == 1 {
-        Some(verify(&state, &tenant).await?)
+        Some(verify(&state, user.app_id).await?)
     } else {
         None
     };
@@ -94,8 +94,11 @@ pub async fn list(
     ))
 }
 
-async fn verify(state: &AppState, tenant: &Tenant) -> Result<Value, AppError> {
-    let mut tx = db::begin(&state.pool, tenant).await?;
+/// Verify the app-wide chain. Operates in app scope (the chain spans users) and
+/// returns only aggregates, so a user-facing verify never leaks another user's rows.
+pub(crate) async fn verify(state: &AppState, app_id: Uuid) -> Result<Value, AppError> {
+    let tenant = Tenant::app(app_id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
     let rows: Vec<LedgerRow> = sqlx::query_as(
         "select app_id, user_id, run_id, actor, action, resource, detail, prev_hash, hash, created_at
          from ledger where app_id=$1 order by id asc",

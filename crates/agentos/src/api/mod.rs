@@ -42,7 +42,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/notifications", get(notifications::list))
         .route("/v1/notifications/{id}/read", post(notifications::read))
         .route("/v1/devices", post(notifications::register_device))
-        .route("/v1/admin/apps", post(admin::create_app))
+        .route(
+            "/v1/admin/apps",
+            post(admin::create_app).get(admin::list_apps),
+        )
         .route(
             "/v1/admin/apps/{id}",
             get(admin::get_app).patch(admin::patch_app),
@@ -50,6 +53,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/apps/{id}/rotate-keys", post(admin::rotate_keys))
         .route("/v1/admin/apps/{id}/overview", get(admin::overview))
         .route("/v1/admin/apps/{id}/signals", get(admin::signals))
+        .route("/v1/admin/apps/{id}/runs", get(admin::runs))
+        .route("/v1/admin/apps/{id}/ledger", get(admin::ledger))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state)
@@ -75,6 +80,7 @@ pub async fn bootstrap(cfg: Config) -> anyhow::Result<AppState> {
         llm,
         media,
         blobs,
+        epochs: Default::default(),
     })
 }
 

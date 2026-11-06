@@ -51,6 +51,18 @@ pub async fn create_app(
         other => AppError::Sqlx(other),
     })?;
 
+    db::ledger_append(
+        &state.pool,
+        &Tenant::app(id),
+        None,
+        "admin",
+        "app.created",
+        "app",
+        json!({ "name": body.name, "slug": body.slug }),
+    )
+    .await
+    .ok();
+
     Ok(Json(json!({
         "id": id,
         "name": body.name,
@@ -59,6 +71,26 @@ pub async fn create_app(
         "secret_key": secret,
         "note": "the secret key is shown once; store it server-side only"
     })))
+}
+
+/// Operator view of every app. Bootstrap-key only: this is the workbench's landing
+/// page, not something a customer secret key can reach.
+pub async fn list_apps(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AppError> {
+    require_bootstrap_admin(&state.cfg, &headers)?;
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object(
+            'id', app_id, 'name', name, 'slug', slug,
+            'users', users, 'runs', runs, 'waiting_runs', waiting_runs,
+            'protected_users_month', protected_users_month,
+            'spend_micros_month', spend_micros_month)
+         from app_usage order by name",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({ "apps": rows })))
 }
 
 pub async fn get_app(
@@ -95,6 +127,12 @@ pub async fn patch_app(
     Json(body): Json<PatchApp>,
 ) -> Result<Json<Value>, AppError> {
     require_app_secret(&state, id, &headers).await?;
+    let touched = body
+        .config
+        .as_ref()
+        .and_then(|c| c.as_object())
+        .map(|o| o.keys().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
     if let Some(name) = body.name {
         sqlx::query("update apps set name = $2 where id = $1")
             .bind(id)
@@ -109,6 +147,19 @@ pub async fn patch_app(
             .execute(&state.pool)
             .await?;
     }
+    if !touched.is_empty() {
+        db::ledger_append(
+            &state.pool,
+            &Tenant::app(id),
+            None,
+            "admin",
+            "app.config_updated",
+            "app",
+            json!({ "keys": touched }),
+        )
+        .await
+        .ok();
+    }
     get_app(State(state), headers, Path(id)).await
 }
 
@@ -121,19 +172,38 @@ pub async fn rotate_keys(
     let publishable = generate_key("pk_test_");
     let secret = generate_key("sk_test_");
     let prefix = secret.chars().take(12).collect::<String>();
-    sqlx::query(
-        "update apps set publishable_key=$2, secret_key_hash=$3, secret_key_prefix=$4 where id=$1",
+    let epoch: i32 = sqlx::query_scalar(
+        "update apps
+            set publishable_key=$2, secret_key_hash=$3, secret_key_prefix=$4,
+                session_epoch = session_epoch + 1
+          where id=$1
+      returning session_epoch",
     )
     .bind(id)
     .bind(&publishable)
     .bind(hash_secret(&secret))
     .bind(&prefix)
-    .execute(&state.pool)
+    .fetch_one(&state.pool)
     .await?;
+    state.bump_session_epoch(id, epoch).await;
+
+    db::ledger_append(
+        &state.pool,
+        &Tenant::app(id),
+        None,
+        "admin",
+        "app.keys_rotated",
+        "app",
+        json!({ "session_epoch": epoch }),
+    )
+    .await
+    .ok();
+
     Ok(Json(json!({
         "publishable_key": publishable,
         "secret_key": secret,
-        "note": "old keys stop working immediately"
+        "session_epoch": epoch,
+        "note": "old keys and all live session tokens are revoked"
     })))
 }
 
@@ -212,6 +282,81 @@ pub async fn overview(
         "signals": { "pending": pending_signals, "delivered": delivered_signals },
         "recent_runs": recent,
     })))
+}
+
+/// App-wide run list (every user). Workbench/CLI surface.
+pub async fn runs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let limit: i64 = q
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50)
+        .clamp(1, 500);
+    let status = q.get("status").cloned();
+    let tenant = Tenant::app(id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object(
+            'id', id, 'user_id', user_id, 'workflow', workflow, 'status', status,
+            'attempts', attempts, 'cost_micros', cost_micros,
+            'created_at', created_at, 'finished_at', finished_at,
+            'error', error, 'waiting_on', waiting_on)
+         from runs
+         where app_id = $1 and ($2::text is null or status = $2)
+         order by created_at desc limit $3",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(limit)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "runs": rows })))
+}
+
+/// App-wide audit ledger, optionally with chain verification.
+pub async fn ledger(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let limit: i64 = q
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100)
+        .clamp(1, 1000);
+    let tenant = Tenant::app(id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object('id', id, 'user_id', user_id, 'run_id', run_id,
+            'actor', actor, 'action', action, 'resource', resource, 'detail', detail,
+            'hash', hash, 'created_at', created_at)
+         from ledger where app_id = $1 order by id desc limit $2",
+    )
+    .bind(id)
+    .bind(limit)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let verification = if q
+        .get("verify")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false)
+    {
+        Some(crate::api::ledger::verify(&state, id).await?)
+    } else {
+        None
+    };
+    Ok(Json(
+        json!({ "entries": rows, "verification": verification }),
+    ))
 }
 
 pub async fn signals(

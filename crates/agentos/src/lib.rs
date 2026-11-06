@@ -10,6 +10,7 @@ pub mod push;
 pub mod seed;
 pub mod signals;
 pub mod state;
+pub mod workbench;
 pub mod workflows;
 
 pub use error::{AppError, AppResult};

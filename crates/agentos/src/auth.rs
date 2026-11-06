@@ -22,6 +22,8 @@ pub struct Claims {
     pub iat: i64,
     pub exp: i64,
     pub jti: String,
+    /// app.session_epoch at mint time; a bump revokes every older token
+    pub kep: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +39,7 @@ pub fn issue_token(
     user_id: Uuid,
     external_id: &str,
     ttl: Duration,
+    session_epoch: i32,
 ) -> Result<(String, i64), AppError> {
     let now = Utc::now();
     let exp = (now + ttl).timestamp();
@@ -47,6 +50,7 @@ pub fn issue_token(
         iat: now.timestamp(),
         exp,
         jti: Uuid::new_v4().to_string(),
+        kep: session_epoch,
     };
     let token = encode(
         &Header::default(),
@@ -81,11 +85,20 @@ impl FromRequestParts<AppState> for AuthUser {
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(|| AppError::Unauthorized("missing bearer token".into()))?;
         let claims = decode_token(&state.cfg, token)?;
+        let app_id: Uuid = claims
+            .app
+            .parse()
+            .map_err(|_| AppError::Unauthorized("bad app claim".into()))?;
+        // key rotation bumps the epoch; any token minted before it is dead
+        if let Some(current) = state.session_epoch(app_id).await {
+            if claims.kep != current {
+                return Err(AppError::Unauthorized(
+                    "session revoked by a key rotation; mint a new one".into(),
+                ));
+            }
+        }
         Ok(AuthUser {
-            app_id: claims
-                .app
-                .parse()
-                .map_err(|_| AppError::Unauthorized("bad app claim".into()))?,
+            app_id,
             user_id: claims
                 .sub
                 .parse()
