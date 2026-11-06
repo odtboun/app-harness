@@ -74,6 +74,8 @@ pub struct StepIo {
     pub media: Arc<dyn Media>,
     pub blobs: Arc<dyn crate::blobs::BlobStore>,
     pub events: EventWriter,
+    /// 1-based attempt of the step currently executing.
+    pub attempt: i32,
 }
 
 impl StepIo {
@@ -134,6 +136,7 @@ impl RunCtx {
             media: self.media.clone(),
             blobs: self.blobs.clone(),
             events: self.events.clone(),
+            attempt: 0,
         }
     }
 
@@ -171,7 +174,8 @@ impl RunCtx {
         self.mark_step_started(name, attempt).await?;
         self.emit("step.started", json!({ "step": name, "attempt": attempt })).await;
 
-        let io = self.io();
+        let mut io = self.io();
+        io.attempt = attempt;
         let outcome = body(io).await;
         match outcome {
             Ok(value) => {

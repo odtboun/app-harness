@@ -80,7 +80,7 @@ fi
 if [ -f "$DATA/pids/worker.pid" ] && kill -0 "$(cat "$DATA/pids/worker.pid")" 2>/dev/null; then
   say "worker already running"
 else
-  SIGNAL_WEBHOOK_URL="${SIGNAL_WEBHOOK_URL:-http://127.0.0.1:8099/events}" \
+  SIGNAL_WEBHOOK_URL="${SIGNAL_WEBHOOK_URL:-http://127.0.0.1:8099/events}" ALLOW_CHAOS="${ALLOW_CHAOS:-true}" \
     nohup ./target/debug/agentos worker > "$DATA/logs/worker.log" 2>&1 &
   echo $! > "$DATA/pids/worker.pid"
   say "durable worker started"

@@ -23,6 +23,13 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         .and_then(|v| v.as_str())
         .unwrap_or("a calm editorial poster")
         .to_string();
+    // dev-only failure injection (ALLOW_CHAOS) so retry/backoff is testable
+    let simulate = ctx
+        .run
+        .input
+        .get("simulate")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let app_cfg = app_config(&ctx.io()).await;
     let model = crate::workflows::route_model(&ctx.cfg, &app_cfg, "studio");
 
@@ -78,7 +85,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    let images = generate(ctx, "generate", &primary_prompt, negative.clone(), seed).await?;
+    let images = generate(ctx, "generate", &primary_prompt, negative.clone(), seed, simulate.clone()).await?;
 
     // 3. review — and one honest retry if the reviewer says it is not good enough
     let review = review_step(ctx, "review", &primary_prompt, &images, &model).await?;
@@ -89,7 +96,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             json!({ "step": "retry", "percent": 55, "note": "reviewer asked for a second pass" }),
         )
         .await;
-        accepted = generate(ctx, "generate.retry", &primary_prompt, negative, seed + 104_729).await?;
+        accepted = generate(ctx, "generate.retry", &primary_prompt, negative, seed + 104_729, simulate.clone()).await?;
     }
 
     // 4. human-in-the-loop gate before the irreversible part
@@ -178,6 +185,7 @@ async fn generate(
     prompt: &str,
     negative: Option<String>,
     seed: u64,
+    simulate: Option<String>,
 ) -> Result<Vec<Value>, AppError> {
     let prompt = prompt.to_string();
     let step_label = step.to_string();
@@ -187,6 +195,24 @@ async fn generate(
             let step_label = step_label.clone();
             let negative = negative.clone();
             async move {
+                if io.cfg.allow_chaos {
+                    let should_fail = match simulate.as_deref() {
+                        Some("fail_once") => io.attempt == 1,
+                        Some("fail_always") => true,
+                        _ => false,
+                    };
+                    if should_fail {
+                        io.emit(
+                            "chaos.injected",
+                            json!({ "step": step_label, "attempt": io.attempt }),
+                        )
+                        .await;
+                        return Err(AppError::Unprocessable(format!(
+                            "simulated provider failure on attempt {}",
+                            io.attempt
+                        )));
+                    }
+                }
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u8, String)>();
                 let pump_io = io.clone();
                 let pump = tokio::spawn(async move {
