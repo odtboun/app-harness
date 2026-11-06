@@ -19,7 +19,9 @@ make keys    # point the Expo app at the containerised sandbox
 make down
 ```
 
-Both paths serve `:8080`; run one at a time. `node e2e/docker-smoke.mjs` proves the container path,
+Both paths serve `:8080`; run one at a time. The Docker path uses **colima** (no Docker Desktop
+needed); `make up` starts it if it isn't running, and `brew services start colima` makes it persist
+across reboots. `node e2e/docker-smoke.mjs` proves the container path,
 including killing the worker *container* mid-job and resuming.
 
 - **What is built and what it proves:** [`docs/MVP_SCOPE.md`](docs/MVP_SCOPE.md)
