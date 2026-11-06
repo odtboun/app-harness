@@ -14,10 +14,7 @@ pub struct MemoryUpsert {
     pub value: Value,
 }
 
-pub async fn list(
-    State(state): State<AppState>,
-    user: AuthUser,
-) -> Result<Json<Value>, AppError> {
+pub async fn list(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
     let tenant = Tenant::user(user.app_id, user.user_id);
     let mut tx = db::begin(&state.pool, &tenant).await?;
     let rows: Vec<Value> = sqlx::query_scalar(

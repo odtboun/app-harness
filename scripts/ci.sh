@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# CI entrypoint: same stack as `make dev`, but no Homebrew assumptions.
+# Expects Postgres (and optionally an S3 endpoint) to already be reachable via env.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+DATA="$PWD/.data"
+mkdir -p "$DATA/pids" "$DATA/logs"
+BIN=./target/debug/agentos
+
+echo "▸ migrate + seed"
+$BIN migrate
+$BIN seed > "$DATA/seed.json"
+
+echo "▸ signal sink"
+node scripts/signal-sink.mjs > "$DATA/logs/sink.log" 2>&1 &
+SINK_PID=$!
+disown "$SINK_PID" 2>/dev/null || true
+
+echo "▸ api"
+$BIN serve > "$DATA/logs/api.log" 2>&1 &
+API_PID=$!
+disown "$API_PID" 2>/dev/null || true
+echo "$API_PID" > "$DATA/pids/api.pid"
+
+for _ in $(seq 1 60); do
+  curl -sf -o /dev/null http://127.0.0.1:8080/v1/health && break
+  sleep 0.5
+done
+curl -sf http://127.0.0.1:8080/v1/health > /dev/null || { echo "api did not start"; tail -30 "$DATA/logs/api.log"; exit 1; }
+
+echo "▸ worker (lease 5s, chaos enabled for retry drills)"
+SIGNAL_WEBHOOK_URL="http://127.0.0.1:8099/events" \
+ALLOW_CHAOS=true \
+LEASE_SECONDS=5 \
+WORKER_CONCURRENCY=3 \
+  $BIN worker > "$DATA/logs/worker.log" 2>&1 &
+WORKER_PID=$!
+disown "$WORKER_PID" 2>/dev/null || true
+echo "$WORKER_PID" > "$DATA/pids/worker.pid"
+
+cleanup() {
+  kill "$API_PID" "$WORKER_PID" "$SINK_PID" 2>/dev/null || true
+  pkill -f "target/debug/agentos" 2>/dev/null || true
+  pkill -f "signal-sink.mjs" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+echo "▸ acceptance suite"
+node e2e/acceptance.mjs

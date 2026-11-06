@@ -19,11 +19,19 @@ pub struct Tenant {
 
 impl Tenant {
     pub fn user(app_id: Uuid, user_id: Uuid) -> Self {
-        Self { app_id, user_id: Some(user_id), app_scope: false }
+        Self {
+            app_id,
+            user_id: Some(user_id),
+            app_scope: false,
+        }
     }
 
     pub fn app(app_id: Uuid) -> Self {
-        Self { app_id, user_id: None, app_scope: true }
+        Self {
+            app_id,
+            user_id: None,
+            app_scope: true,
+        }
     }
 
     pub fn require_user_id(&self) -> Result<Uuid, crate::AppError> {
@@ -53,7 +61,7 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn begin<'a>(
+pub async fn begin(
     pool: &PgPool,
     tenant: &Tenant,
 ) -> Result<Transaction<'static, Postgres>, crate::AppError> {

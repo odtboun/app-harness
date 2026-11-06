@@ -89,7 +89,9 @@ pub async fn list(
         None
     };
 
-    Ok(Json(json!({ "entries": entries, "verification": verification })))
+    Ok(Json(
+        json!({ "entries": entries, "verification": verification }),
+    ))
 }
 
 async fn verify(state: &AppState, tenant: &Tenant) -> Result<Value, AppError> {

@@ -74,7 +74,10 @@ impl Fal {
                 .await
                 .unwrap_or_else(|_| json!({}));
             let status = resp.get("status").and_then(|s| s.as_str()).unwrap_or("");
-            progress((tick * 100 / 60).min(95) as u8, &format!("provider:{status}"));
+            progress(
+                (tick * 100 / 60).min(95) as u8,
+                &format!("provider:{status}"),
+            );
             match status {
                 "COMPLETED" => {
                     let out: Value = self
@@ -113,7 +116,10 @@ impl Media for Fal {
         });
         let resp: Value = self
             .client
-            .post(format!("{}/{}", self.cfg.media.base_url, self.cfg.media.model))
+            .post(format!(
+                "{}/{}",
+                self.cfg.media.base_url, self.cfg.media.model
+            ))
             .header("Authorization", format!("Key {}", self.cfg.media.api_key))
             .json(&body)
             .send()
@@ -147,13 +153,21 @@ impl Media for Fal {
             .cloned()
             .unwrap_or_default();
         for img in images {
-            let Some(url) = img.get("url").and_then(|v| v.as_str()) else { continue };
+            let Some(url) = img.get("url").and_then(|v| v.as_str()) else {
+                continue;
+            };
             let bytes = self.client.get(url).send().await?.bytes().await?.to_vec();
             out.push(GeneratedImage {
                 bytes,
                 content_type: "image/jpeg".into(),
-                width: img.get("width").and_then(|v| v.as_u64()).unwrap_or(req.width as u64) as u32,
-                height: img.get("height").and_then(|v| v.as_u64()).unwrap_or(req.height as u64) as u32,
+                width: img
+                    .get("width")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(req.width as u64) as u32,
+                height: img
+                    .get("height")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(req.height as u64) as u32,
                 cost_micros: self.cfg.media.price_micros_per_image,
                 provider: "fal".into(),
                 model: self.cfg.media.model.clone(),

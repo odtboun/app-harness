@@ -47,15 +47,15 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command {
         Command::Migrate => {
-            let url = std::env::var("DATABASE_ADMIN_URL")
-                .unwrap_or_else(|_| cfg.database_url.clone());
+            let url =
+                std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
             let pool = agentos::db::connect(&url).await?;
             agentos::db::migrate(&pool).await?;
             println!("migrations applied");
         }
         Command::Seed { reset } => {
-            let url = std::env::var("DATABASE_ADMIN_URL")
-                .unwrap_or_else(|_| cfg.database_url.clone());
+            let url =
+                std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
             let pool = agentos::db::connect(&url).await?;
             agentos::db::migrate(&pool).await?;
             let apps = agentos::seed::seed(&pool, reset).await?;
@@ -122,7 +122,14 @@ async fn doctor(cfg: &agentos::config::Config) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await
             .unwrap_or(false);
-            println!("  app role      {}", if role { "agentos_app" } else { "MISSING (run migrate)" });
+            println!(
+                "  app role      {}",
+                if role {
+                    "agentos_app"
+                } else {
+                    "MISSING (run migrate)"
+                }
+            );
         }
         Err(err) => println!("  database      FAILED: {err}"),
     }
@@ -131,16 +138,26 @@ async fn doctor(cfg: &agentos::config::Config) -> anyhow::Result<()> {
     println!(
         "  llm           {}{}",
         cfg.llm.provider,
-        if cfg.llm_is_live() { " (live)" } else { " (mock — add OPENROUTER_API_KEY)" }
+        if cfg.llm_is_live() {
+            " (live)"
+        } else {
+            " (mock — add OPENROUTER_API_KEY)"
+        }
     );
     println!(
         "  media         {}{}",
         cfg.media.provider,
-        if cfg.media_is_live() { " (live)" } else { " (mock — add FAL_KEY)" }
+        if cfg.media_is_live() {
+            " (live)"
+        } else {
+            " (mock — add FAL_KEY)"
+        }
     );
     println!(
         "  signals       {}",
-        cfg.signal_webhook.as_deref().unwrap_or("no destination (outbox only)")
+        cfg.signal_webhook
+            .as_deref()
+            .unwrap_or("no destination (outbox only)")
     );
     Ok(())
 }
@@ -204,7 +221,10 @@ async fn demo(cfg: &agentos::config::Config, api: &str) -> anyhow::Result<()> {
         .await?
         .json()
         .await?;
-    println!("ledger: {}", serde_json::to_string_pretty(&ledger["verification"])?);
+    println!(
+        "ledger: {}",
+        serde_json::to_string_pretty(&ledger["verification"])?
+    );
     Ok(())
 }
 

@@ -39,10 +39,7 @@ async fn worker_loop(state: AppState, slot: String) {
     }
 }
 
-async fn claim(
-    state: &AppState,
-    worker: &str,
-) -> anyhow::Result<Option<(Uuid, Uuid, Uuid, i32)>> {
+async fn claim(state: &AppState, worker: &str) -> anyhow::Result<Option<(Uuid, Uuid, Uuid, i32)>> {
     let row: Option<(Uuid, Uuid, Uuid, i32)> =
         sqlx::query_as("select run_id, app_id, user_id, lease_epoch from claim_run($1, $2)")
             .bind(worker)
@@ -81,8 +78,6 @@ async fn execute(
     let heartbeat = {
         let pool = state.pool.clone();
         let worker = worker.to_string();
-        let run_id = run_id;
-        let epoch = epoch;
         let lease_seconds = state.cfg.lease_seconds as i32;
         tokio::spawn(async move {
             loop {
@@ -149,8 +144,8 @@ async fn execute(
             )
             .await;
 
-            meter(&state, &tenant, run_id).await?;
-            signals::on_run_completed(&state, &tenant, run_id, &run.workflow, &output).await;
+            meter(state, &tenant, run_id).await?;
+            signals::on_run_completed(state, &tenant, run_id, &run.workflow, &output).await;
             Ok(())
         }
         Err(err) => {
@@ -197,8 +192,11 @@ async fn execute(
                 .execute(&mut *tx)
                 .await?;
                 tx.commit().await?;
-                ctx.emit("run.failed", json!({ "error": err.to_string(), "attempts": attempts }))
-                    .await;
+                ctx.emit(
+                    "run.failed",
+                    json!({ "error": err.to_string(), "attempts": attempts }),
+                )
+                .await;
                 signals::notify_user(
                     &state.pool,
                     &tenant,
@@ -241,12 +239,11 @@ async fn execute(
 async fn meter(state: &AppState, tenant: &Tenant, run_id: Uuid) -> Result<(), AppError> {
     let user_id = tenant.require_user_id()?;
     let mut tx = db::begin(&state.pool, tenant).await?;
-    let (cost, tokens_in, tokens_out): (i64, i32, i32) = sqlx::query_as(
-        "select cost_micros, tokens_in, tokens_out from runs where id = $1",
-    )
-    .bind(run_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let (cost, tokens_in, tokens_out): (i64, i32, i32) =
+        sqlx::query_as("select cost_micros, tokens_in, tokens_out from runs where id = $1")
+            .bind(run_id)
+            .fetch_one(&mut *tx)
+            .await?;
     sqlx::query(
         "insert into usage_records (app_id, user_id, run_id, kind, quantity, unit, cost_micros)
          values ($1,$2,$3,'run',1,'run',$4)",

@@ -403,8 +403,9 @@ async function main() {
   let tamperBlocked = false;
   let tamperErr = "";
   try {
+    const adminUrl = process.env.DATABASE_ADMIN_URL ?? "postgres://localhost:5432/agentos";
     execSync(
-      `psql -d agentos -c "update ledger set action='forged' where id=(select max(id) from ledger)"`,
+      `psql ${JSON.stringify(adminUrl)} -c "update ledger set action='forged' where id=(select max(id) from ledger)"`,
       { stdio: "pipe" }
     );
   } catch (err) {

@@ -2,7 +2,9 @@ use serde_json::{json, Value};
 
 use crate::engine::RunCtx;
 use crate::providers::llm::Msg;
-use crate::workflows::{app_config, apply_side_effect, ledger, request, route_model, system_prompt};
+use crate::workflows::{
+    app_config, apply_side_effect, ledger, request, route_model, system_prompt,
+};
 use crate::AppError;
 
 const AUDIT_PROMPT: &str = "You audit a user's recurring subscriptions. Return JSON only: \
@@ -17,16 +19,13 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     let app_cfg = app_config(&ctx.io()).await;
     let model = route_model(&ctx.cfg, &app_cfg, "agent");
 
-    let subscriptions = input
-        .get("subscriptions")
-        .cloned()
-        .unwrap_or_else(|| {
-            json!([
-                {"name": "Music Stream", "monthly_usd": 10.99, "last_used_days": 2},
-                {"name": "CloudNotes Pro", "monthly_usd": 7.99, "last_used_days": 96},
-                {"name": "FrameBox Storage", "monthly_usd": 4.99, "last_used_days": 71}
-            ])
-        });
+    let subscriptions = input.get("subscriptions").cloned().unwrap_or_else(|| {
+        json!([
+            {"name": "Music Stream", "monthly_usd": 10.99, "last_used_days": 2},
+            {"name": "CloudNotes Pro", "monthly_usd": 7.99, "last_used_days": 96},
+            {"name": "FrameBox Storage", "monthly_usd": 4.99, "last_used_days": 71}
+        ])
+    });
 
     let audit = ctx
         .step("analyze", |io| {
@@ -141,7 +140,10 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
                 &io.tenant,
                 Some(io.run_id),
                 "Subscriptions canceled",
-                &format!("Your agent canceled {} subscriptions and saved ${:.2}/mo.", canceled_count, savings),
+                &format!(
+                    "Your agent canceled {} subscriptions and saved ${:.2}/mo.",
+                    canceled_count, savings
+                ),
                 json!({ "run_id": io.run_id, "type": "agent_completed" }),
             )
             .await;

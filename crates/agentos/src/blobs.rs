@@ -67,7 +67,9 @@ impl S3Store {
             .with_allow_http(true)
             .with_virtual_hosted_style_request(false)
             .build()?;
-        Ok(Self { store: Arc::new(store) })
+        Ok(Self {
+            store: Arc::new(store),
+        })
     }
 }
 

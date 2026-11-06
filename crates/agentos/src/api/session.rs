@@ -32,12 +32,11 @@ pub async fn create(
     if req.external_user_id.trim().is_empty() {
         return Err(AppError::BadRequest("external_user_id is required".into()));
     }
-    let app: Option<(Uuid, String, String, Value)> = sqlx::query_as(
-        "select id, name, slug, config from apps where publishable_key = $1",
-    )
-    .bind(&req.app_key)
-    .fetch_optional(&state.pool)
-    .await?;
+    let app: Option<(Uuid, String, String, Value)> =
+        sqlx::query_as("select id, name, slug, config from apps where publishable_key = $1")
+            .bind(&req.app_key)
+            .fetch_optional(&state.pool)
+            .await?;
     let Some((app_id, app_name, slug, config)) = app else {
         return Err(AppError::Unauthorized("unknown app key".into()));
     };
@@ -52,7 +51,11 @@ pub async fn create(
     )
     .bind(app_id)
     .bind(&req.external_user_id)
-    .bind(if req.meta.is_null() { json!({}) } else { req.meta.clone() })
+    .bind(if req.meta.is_null() {
+        json!({})
+    } else {
+        req.meta.clone()
+    })
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -109,12 +112,11 @@ pub async fn public_app(
     State(state): State<AppState>,
     Path(publishable_key): Path<String>,
 ) -> Result<Json<Value>, AppError> {
-    let app: Option<(Uuid, String, String)> = sqlx::query_as(
-        "select id, name, slug from apps where publishable_key = $1",
-    )
-    .bind(publishable_key)
-    .fetch_optional(&state.pool)
-    .await?;
+    let app: Option<(Uuid, String, String)> =
+        sqlx::query_as("select id, name, slug from apps where publishable_key = $1")
+            .bind(publishable_key)
+            .fetch_optional(&state.pool)
+            .await?;
     let Some((id, name, slug)) = app else {
         return Err(AppError::NotFound("app not found".into()));
     };

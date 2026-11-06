@@ -9,10 +9,7 @@ use crate::db::{self, Tenant};
 use crate::state::AppState;
 use crate::AppError;
 
-pub async fn list(
-    State(state): State<AppState>,
-    user: AuthUser,
-) -> Result<Json<Value>, AppError> {
+pub async fn list(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
     let tenant = Tenant::user(user.app_id, user.user_id);
     let mut tx = db::begin(&state.pool, &tenant).await?;
     let rows: Vec<Value> = sqlx::query_scalar(
@@ -42,12 +39,14 @@ pub async fn read(
 ) -> Result<Json<Value>, AppError> {
     let tenant = Tenant::user(user.app_id, user.user_id);
     let mut tx = db::begin(&state.pool, &tenant).await?;
-    sqlx::query("update notifications set read_at = now() where id=$1 and app_id=$2 and user_id=$3")
-        .bind(id)
-        .bind(user.app_id)
-        .bind(user.user_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "update notifications set read_at = now() where id=$1 and app_id=$2 and user_id=$3",
+    )
+    .bind(id)
+    .bind(user.app_id)
+    .bind(user.user_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
