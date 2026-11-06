@@ -10,6 +10,9 @@ pub struct Config {
     pub artifact_signing_secret: String,
     pub worker_concurrency: usize,
     pub lease_seconds: i64,
+    /// Dev-only: lets a run request a simulated provider failure so retry/backoff
+    /// and terminal-failure paths can be tested end to end. Off by default.
+    pub allow_chaos: bool,
     pub worker_id: String,
     pub llm: LlmConfig,
     pub media: MediaConfig,
@@ -68,6 +71,7 @@ impl Config {
             artifact_signing_secret: var("ARTIFACT_SIGNING_SECRET", "dev-only-artifact-secret"),
             worker_concurrency: var("WORKER_CONCURRENCY", "4").parse().unwrap_or(4),
             lease_seconds: var("LEASE_SECONDS", "20").parse().unwrap_or(20),
+            allow_chaos: matches!(var("ALLOW_CHAOS", "false").to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
             worker_id: var("WORKER_ID", &format!("worker-{}", std::process::id())),
             llm: LlmConfig {
                 provider: llm_provider,

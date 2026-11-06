@@ -7,7 +7,7 @@
 ```bash
 make dev     # native sandbox: Postgres + MinIO(S3) + migrations + demo apps + API + worker
 make ios     # Expo dev server + iOS simulator (Android: make android)
-make e2e     # 29 acceptance checks, including a hard-kill durability drill
+make e2e     # 37 acceptance checks: kill/restart, retry/backoff, stream reconnect, isolation
 make doctor  # what is wired, what is mocked
 ```
 

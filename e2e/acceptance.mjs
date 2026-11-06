@@ -52,11 +52,31 @@ function startWorker(extraEnv = {}) {
       LEASE_SECONDS: "5",
       WORKER_CONCURRENCY: "3",
       SIGNAL_WEBHOOK_URL: `${SINK}/events`,
+      ALLOW_CHAOS: "true",
       ...extraEnv,
     },
     stdio: ["ignore", workerLog, workerLog],
   });
 }
+async function restartApi() {
+  const pidfile = path.join(ROOT, ".data", "pids", "api.pid");
+  const pid = Number(fs.readFileSync(pidfile, "utf8").trim());
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
+  await sleep(800);
+  const log = fs.openSync(path.join(ROOT, ".data", "logs", "api.log"), "a");
+  const proc = spawn(BIN, ["serve"], { cwd: ROOT, env: process.env, stdio: ["ignore", log, log] });
+  fs.writeFileSync(pidfile, String(proc.pid));
+  await until(async () => {
+    try {
+      return (await fetch(`${API}/v1/health`)).ok;
+    } catch {
+      return false;
+    }
+  }, { timeout: 25_000, label: "api restart" });
+}
+
 async function stopWorker() {
   if (!worker) return;
   const dead = new Promise((resolve) => worker.once("exit", resolve));
@@ -342,6 +362,103 @@ async function main() {
     `${inbox.unread} unread`
   );
   await a.cancel(background.runId);
+
+  // ── 9. failure, retry and restart paths ───────────────────────────────────
+  const retryRun = await a.createRun("studio_job", { prompt: "retry drill", simulate: "fail_once" });
+  const retryWaiting = await until(async () => {
+    const d = await a.getRun(retryRun.runId);
+    return d.run.status === "waiting" ? d : null;
+  }, { timeout: 90_000, label: "retry drill to reach approval" });
+  const gen = retryWaiting.steps.find((x) => x.name === "generate");
+  check(
+    "a failed provider call is retried and the run still completes",
+    gen?.status === "completed" && gen?.attempt === 2,
+    `generate attempt=${gen?.attempt}`
+  );
+
+  const failRun = await a.createRun("studio_job", { prompt: "terminal failure drill", simulate: "fail_always" });
+  const failed = await until(async () => {
+    const d = await a.getRun(failRun.runId);
+    return d.run.status === "failed" ? d : null;
+  }, { timeout: 90_000, label: "terminal failure" });
+  check(
+    "exhausted retries land in failed with the error recorded",
+    failed.run.attempts >= 3 && !!failed.run.error,
+    `attempts=${failed.run.attempts}`
+  );
+
+  const idemKey = `idem-${stamp}`;
+  const idemOne = await a.createRun("chat", { message: "idempotency drill" }, { idempotencyKey: idemKey });
+  const idemTwo = await a.createRun("chat", { message: "idempotency drill" }, { idempotencyKey: idemKey });
+  check("client retries with an idempotency key do not duplicate runs", idemOne.runId === idemTwo.runId, idemOne.runId.slice(0, 8));
+
+  const sameUser = await api.session(userA);
+  const memAfter = await sameUser.memory();
+  check(
+    "memory survives a new session (new token, same user)",
+    memAfter.some((m) => m.key === "last_user_message"),
+    `${memAfter.length} keys`
+  );
+
+  let tamperBlocked = false;
+  let tamperErr = "";
+  try {
+    execSync(
+      `psql -d agentos -c "update ledger set action='forged' where id=(select max(id) from ledger)"`,
+      { stdio: "pipe" }
+    );
+  } catch (err) {
+    tamperBlocked = true;
+    tamperErr = String(err.stderr ?? "");
+  }
+  check("ledger rejects updates at the database level", tamperBlocked && tamperErr.includes("append-only"));
+
+  const pendingRetry = retryWaiting.approvals.find((x) => x.status === "pending");
+  await a.cancel(retryRun.runId);
+  const canceled = await until(async () => {
+    const d = await a.getRun(retryRun.runId);
+    return d.run.status === "canceled" ? d : null;
+  }, { timeout: 30_000, label: "cancellation" });
+  check("canceling a waiting run takes effect", canceled.run.status === "canceled");
+  const revive = await fetch(`${API}/v1/runs/${retryRun.runId}/approve`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${a.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ approval_id: pendingRetry.id, decision: "approve" }),
+  });
+  check("an approval cannot resurrect a canceled run", revive.status === 409, `status=${revive.status}`);
+
+  // stream through a backend restart: journal is the only source of truth
+  const resumeRun = await a.createRun("chat", { message: "stream through a backend restart" });
+  let seenSeq = 0;
+  let before = "";
+  let tokens = 0;
+  let events = 0;
+  const stop = new AbortController();
+  try {
+    for await (const ev of a.streamRun(resumeRun.runId, { signal: stop.signal })) {
+      if (ev.seq) seenSeq = ev.seq;
+      if (ev.type === "token") {
+        before += ev.data.delta;
+        tokens += 1;
+      }
+      // disconnect mid-answer, after real tokens were already delivered
+      if (tokens >= 3 || ++events >= 200) {
+        stop.abort();
+        break;
+      }
+    }
+  } catch {
+    /* aborted on purpose */
+  }
+  await restartApi();
+  const tailEvents = await collect(a.streamRun(resumeRun.runId, { after: seenSeq, follow: true }));
+  const tail = tailEvents.filter((e) => e.type === "token").map((e) => e.data.delta).join("");
+  const resumedRun = await a.getRun(resumeRun.runId);
+  check(
+    "client reconnects to a restarted API without losing or duplicating tokens",
+    seenSeq > 0 && resumedRun.run.status === "completed" && before + tail === resumedRun.run.output.text,
+    `${before.length} chars seen before the kill + ${tail.length} replayed = ${resumedRun.run.output.text.length}`
+  );
 
   // ── cleanup: leave a healthy worker for the dev loop ──────────────────────
   await stopWorker();

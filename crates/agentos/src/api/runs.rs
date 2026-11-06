@@ -73,18 +73,19 @@ pub async fn create(
     let (run_id, status) = match inserted {
         Some(row) => row,
         None => {
-            // idempotent replay: return the run that already exists
-            let existing: (Uuid, String) = sqlx::query_as(
+            // idempotent replay: return the run that already exists (scoped read)
+            let mut tx = db::begin(&state.pool, &tenant).await?;
+            let existing: Option<(Uuid, String)> = sqlx::query_as(
                 "select id, status from runs
                  where app_id=$1 and user_id=$2 and idempotency_key=$3",
             )
             .bind(user.app_id)
             .bind(user.user_id)
             .bind(&body.idempotency_key)
-            .fetch_one(&state.pool)
-            .await
-            .map_err(|_| AppError::Conflict("idempotency key already used".into()))?;
-            existing
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            existing.ok_or_else(|| AppError::Conflict("idempotency key already used".into()))?
         }
     };
 
@@ -423,6 +424,20 @@ pub async fn approve(
     let (step, status) = row.ok_or_else(|| AppError::NotFound("approval not found".into()))?;
     if status != "pending" {
         return Err(AppError::Conflict(format!("approval already {status}")));
+    }
+    // the run must actually be parked on this gate; a canceled/finished run is final
+    let run_status: String = sqlx::query_scalar(
+        "select status from runs where id = $1 and app_id = $2 and user_id = $3",
+    )
+    .bind(id)
+    .bind(user.app_id)
+    .bind(user.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if run_status != "waiting" {
+        return Err(AppError::Conflict(format!(
+            "run is {run_status}, not waiting for approval"
+        )));
     }
     sqlx::query(
         "update approvals set status = $2, decided_at = now(), decided_by = $3, note = $4
