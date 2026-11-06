@@ -1,0 +1,504 @@
+use std::convert::Infallible;
+use std::time::Duration;
+
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::Json;
+use futures_util::{Stream, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::auth::AuthUser;
+use crate::db::{self, Tenant};
+use crate::engine::worker::enqueue_signal;
+use crate::state::AppState;
+use crate::AppError;
+
+const WORKFLOWS: [&str; 3] = ["chat", "studio_job", "subscription_audit"];
+
+#[derive(Deserialize)]
+pub struct CreateRun {
+    pub workflow: String,
+    #[serde(default)]
+    pub input: Value,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub client_context: Value,
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<CreateRun>,
+) -> Result<Json<Value>, AppError> {
+    if !WORKFLOWS.contains(&body.workflow.as_str()) {
+        return Err(AppError::BadRequest(format!(
+            "unknown workflow '{}' (expected one of {:?})",
+            body.workflow, WORKFLOWS
+        )));
+    }
+    let tenant = Tenant::user(user.app_id, user.user_id);
+    let mut input = if body.input.is_null() { json!({}) } else { body.input.clone() };
+    input["client_context"] = body.client_context.clone();
+
+    // entitlements: inspect but do not let a client widen them
+    let app_cfg: Option<Value> =
+        sqlx::query_scalar("select config from apps where id = $1")
+            .bind(user.app_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let app_cfg = app_cfg.unwrap_or_else(|| json!({}));
+    enforce_quota(&state, &tenant, &app_cfg).await?;
+
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let inserted: Option<(Uuid, String)> = sqlx::query_as(
+        "insert into runs (app_id, user_id, workflow, input, idempotency_key)
+         values ($1,$2,$3,$4,$5)
+         on conflict (app_id, user_id, idempotency_key) where idempotency_key is not null
+         do nothing
+         returning id, status",
+    )
+    .bind(user.app_id)
+    .bind(user.user_id)
+    .bind(&body.workflow)
+    .bind(&input)
+    .bind(&body.idempotency_key)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let (run_id, status) = match inserted {
+        Some(row) => row,
+        None => {
+            // idempotent replay: return the run that already exists
+            let existing: (Uuid, String) = sqlx::query_as(
+                "select id, status from runs
+                 where app_id=$1 and user_id=$2 and idempotency_key=$3",
+            )
+            .bind(user.app_id)
+            .bind(user.user_id)
+            .bind(&body.idempotency_key)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|_| AppError::Conflict("idempotency key already used".into()))?;
+            existing
+        }
+    };
+
+    db::ledger_append(
+        &state.pool,
+        &tenant,
+        Some(run_id),
+        "sdk",
+        "run.created",
+        "run",
+        json!({ "workflow": body.workflow }),
+    )
+    .await
+    .ok();
+
+    let _ = db::emit_event(
+        &state.pool,
+        &tenant,
+        run_id,
+        "run.queued",
+        json!({ "workflow": body.workflow }),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "run_id": run_id,
+        "status": status,
+        "workflow": body.workflow,
+        "stream_url": format!("{}/v1/runs/{}/events", state.cfg.public_base_url, run_id),
+    })))
+}
+
+async fn enforce_quota(
+    state: &AppState,
+    tenant: &Tenant,
+    app_cfg: &Value,
+) -> Result<(), AppError> {
+    let monthly_limit = app_cfg
+        .pointer("/limits/monthly_credits_micros")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let daily_limit = app_cfg
+        .pointer("/limits/runs_per_day_per_user")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+
+    if daily_limit > 0 {
+        let mut tx = db::begin(&state.pool, tenant).await?;
+        let count: i64 = sqlx::query_scalar(
+            "select count(*) from runs where user_id = $1 and created_at >= date_trunc('day', now())",
+        )
+        .bind(tenant.require_user_id()?)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if count >= daily_limit {
+            let _ = crate::signals::insert_event(
+                &state.pool,
+                tenant,
+                None,
+                "quota_exceeded",
+                &format!("quota:day:{}:{}", tenant.app_id, tenant.user_id.unwrap_or_default()),
+                json!({ "limit": daily_limit, "window": "day" }),
+                "server",
+            )
+            .await;
+            return Err(AppError::QuotaExceeded(format!(
+                "daily limit of {daily_limit} runs reached"
+            )));
+        }
+    }
+
+    if monthly_limit > 0 {
+        let mut tx = db::begin(&state.pool, &Tenant::app(tenant.app_id)).await?;
+        let spent: i64 = sqlx::query_scalar(
+            "select coalesce(sum(cost_micros),0)::bigint from usage_records
+             where app_id = $1 and created_at >= date_trunc('month', now())",
+        )
+        .bind(tenant.app_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if spent >= monthly_limit {
+            let _ = crate::signals::insert_event(
+                &state.pool,
+                tenant,
+                None,
+                "quota_exceeded",
+                &format!("quota:month:{}", tenant.app_id),
+                json!({ "limit": monthly_limit, "spent": spent, "window": "month" }),
+                "server",
+            )
+            .await;
+            return Err(AppError::QuotaExceeded(
+                "app credit limit reached for this period".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Value>, AppError> {
+    let tenant = Tenant::user(user.app_id, user.user_id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object(
+            'id', id, 'workflow', workflow, 'status', status, 'created_at', created_at,
+            'finished_at', finished_at, 'cost_micros', cost_micros,
+            'summary', coalesce(output->>'text', output->>'summary', '')
+         ) from runs where app_id=$1 and user_id=$2 order by created_at desc limit 50",
+    )
+    .bind(user.app_id)
+    .bind(user.user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "runs": rows })))
+}
+
+pub async fn get_one(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let tenant = Tenant::user(user.app_id, user.user_id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let run: Option<Value> = sqlx::query_scalar(
+        "select to_jsonb(r) - 'lease_owner' - 'lease_expires_at' from runs r
+         where id = $1 and app_id = $2 and user_id = $3",
+    )
+    .bind(id)
+    .bind(user.app_id)
+    .bind(user.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(run) = run else {
+        return Err(AppError::NotFound("run not found".into()));
+    };
+
+    let steps: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object('name', name, 'status', status, 'attempt', attempt,
+            'started_at', started_at, 'finished_at', finished_at, 'error', error)
+         from run_steps where run_id = $1 order by seq",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let approvals: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object('id', id, 'step', step, 'status', status,
+            'payload', payload, 'created_at', created_at)
+         from approvals where run_id = $1 order by created_at desc",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let artifacts: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object('id', id, 'kind', kind, 'content_type', content_type,
+            'size', size, 'meta', meta, 'created_at', created_at)
+         from artifacts where run_id = $1 order by created_at",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    // irreversible actions actually applied by this run (exactly-once ledger)
+    let side_effects: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object('kind', kind, 'status', status,
+            'idempotency_key', idempotency_key, 'result', result, 'created_at', created_at)
+         from side_effects where run_id = $1 order by created_at",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(json!({
+        "run": run,
+        "steps": steps,
+        "approvals": approvals,
+        "artifacts": artifacts,
+        "side_effects": side_effects,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct EventsQuery {
+    pub after: Option<i32>,
+    pub follow: Option<i32>,
+}
+
+struct StreamState {
+    state: AppState,
+    tenant: Tenant,
+    run_id: Uuid,
+    cursor: i32,
+    follow: bool,
+    finished: bool,
+    deadline: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn events(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Query(q): Query<EventsQuery>,
+    headers: HeaderMap,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, AppError> {
+    let tenant = Tenant::user(user.app_id, user.user_id);
+    let status: String = {
+        let mut tx = db::begin(&state.pool, &tenant).await?;
+        let found: Option<String> = sqlx::query_scalar(
+            "select status from runs where id = $1 and app_id = $2 and user_id = $3",
+        )
+        .bind(id)
+        .bind(user.app_id)
+        .bind(user.user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        found.ok_or_else(|| AppError::NotFound("run not found".into()))?
+    };
+
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<i32>().ok());
+    let cursor = q.after.or(last_event_id).unwrap_or(0);
+    let follow = q.follow.unwrap_or(1) == 1 && !is_terminal(&status);
+
+    let st = StreamState {
+        state,
+        tenant,
+        run_id: id,
+        cursor,
+        follow,
+        finished: false,
+        deadline: chrono::Utc::now() + chrono::Duration::minutes(30),
+    };
+
+    let stream = futures_util::stream::unfold(st, |mut st| async move {
+        loop {
+            if st.finished || chrono::Utc::now() > st.deadline {
+                return None;
+            }
+            let fetched = fetch_events(&st).await;
+            match fetched {
+                Ok((rows, terminal)) => {
+                    if !rows.is_empty() {
+                        st.cursor = rows.last().map(|(seq, _, _)| *seq).unwrap_or(st.cursor);
+                        let events: Vec<Result<Event, Infallible>> = rows
+                            .into_iter()
+                            .map(|(seq, ty, data)| {
+                                Ok(Event::default()
+                                    .id(seq.to_string())
+                                    .event(ty)
+                                    .data(data.to_string()))
+                            })
+                            .collect();
+                        return Some((futures_util::stream::iter(events), st));
+                    }
+                    if terminal || !st.follow {
+                        st.finished = true;
+                        let end = Ok(Event::default()
+                            .event("stream.end")
+                            .data(json!({ "run_id": st.run_id }).to_string()));
+                        return Some((futures_util::stream::iter(vec![end]), st));
+                    }
+                    tokio::time::sleep(Duration::from_millis(55)).await;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(400)).await,
+            }
+        }
+    })
+    .flatten();
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+fn is_terminal(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "canceled")
+}
+
+async fn fetch_events(
+    st: &StreamState,
+) -> Result<(Vec<(i32, String, Value)>, bool), AppError> {
+    let mut tx = db::begin(&st.state.pool, &st.tenant).await?;
+    let rows: Vec<(i32, String, Value)> = sqlx::query_as(
+        "select seq, type, data from run_events
+         where run_id = $1 and seq > $2 order by seq limit 200",
+    )
+    .bind(st.run_id)
+    .bind(st.cursor)
+    .fetch_all(&mut *tx)
+    .await?;
+    let status: String = sqlx::query_scalar("select status from runs where id = $1")
+        .bind(st.run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((rows, is_terminal(&status)))
+}
+
+#[derive(Deserialize)]
+pub struct ApprovalRequest {
+    pub approval_id: Uuid,
+    pub decision: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+pub async fn approve(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ApprovalRequest>,
+) -> Result<Json<Value>, AppError> {
+    if body.decision != "approve" && body.decision != "reject" {
+        return Err(AppError::BadRequest(
+            "decision must be 'approve' or 'reject'".into(),
+        ));
+    }
+    let tenant = Tenant::user(user.app_id, user.user_id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "select step, status from approvals
+         where id = $1 and run_id = $2 and app_id = $3 and user_id = $4",
+    )
+    .bind(body.approval_id)
+    .bind(id)
+    .bind(user.app_id)
+    .bind(user.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (step, status) = row.ok_or_else(|| AppError::NotFound("approval not found".into()))?;
+    if status != "pending" {
+        return Err(AppError::Conflict(format!("approval already {status}")));
+    }
+    sqlx::query(
+        "update approvals set status = $2, decided_at = now(), decided_by = $3, note = $4
+         where id = $1",
+    )
+    .bind(body.approval_id)
+    .bind(if body.decision == "approve" { "approved" } else { "rejected" })
+    .bind(&user.external_id)
+    .bind(&body.note)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    enqueue_signal(
+        &state,
+        &tenant,
+        id,
+        &format!("approval:{step}"),
+        json!({ "decision": body.decision, "note": body.note }),
+    )
+    .await?;
+
+    db::ledger_append(
+        &state.pool,
+        &tenant,
+        Some(id),
+        "user",
+        "approval.decided",
+        "approval",
+        json!({ "approval_id": body.approval_id, "step": step, "decision": body.decision }),
+    )
+    .await?;
+
+    let _ = db::emit_event(
+        &state.pool,
+        &tenant,
+        id,
+        "approval.decided",
+        json!({ "approval_id": body.approval_id, "decision": body.decision }),
+    )
+    .await;
+
+    Ok(Json(json!({ "ok": true, "run_id": id, "decision": body.decision })))
+}
+
+pub async fn cancel(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    let tenant = Tenant::user(user.app_id, user.user_id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let updated = sqlx::query(
+        "update runs set status='canceled', finished_at=now(), updated_at=now()
+         where id=$1 and app_id=$2 and user_id=$3 and status in ('queued','running','waiting')",
+    )
+    .bind(id)
+    .bind(user.app_id)
+    .bind(user.user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    if updated == 0 {
+        return Err(AppError::Conflict("run is not cancellable".into()));
+    }
+    let _ = db::emit_event(&state.pool, &tenant, id, "run.canceled", json!({})).await;
+    db::ledger_append(
+        &state.pool,
+        &tenant,
+        Some(id),
+        "user",
+        "run.canceled",
+        "run",
+        json!({}),
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}

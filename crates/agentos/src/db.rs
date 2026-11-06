@@ -1,0 +1,193 @@
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+/// The tenant a database unit of work is allowed to see.
+///
+/// Every tenant-scoped query runs inside a transaction whose `app.*` GUCs are set,
+/// and the tables carry `FORCE ROW LEVEL SECURITY` policies that compare against
+/// those GUCs. A handler cannot widen its own scope: the JWT is the only source of
+/// `app_id` / `user_id`, and Postgres refuses rows outside it.
+#[derive(Clone, Debug)]
+pub struct Tenant {
+    pub app_id: Uuid,
+    pub user_id: Option<Uuid>,
+    /// Trusted runtime/admin scope: all users inside ONE app, never across apps.
+    pub app_scope: bool,
+}
+
+impl Tenant {
+    pub fn user(app_id: Uuid, user_id: Uuid) -> Self {
+        Self { app_id, user_id: Some(user_id), app_scope: false }
+    }
+
+    pub fn app(app_id: Uuid) -> Self {
+        Self { app_id, user_id: None, app_scope: true }
+    }
+
+    pub fn require_user_id(&self) -> Result<Uuid, crate::AppError> {
+        self.user_id
+            .ok_or_else(|| crate::AppError::Forbidden("user scope required".into()))
+    }
+}
+
+pub async fn connect(url: &str) -> anyhow::Result<PgPool> {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(24)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .connect(url)
+        .await?;
+    Ok(pool)
+}
+
+pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
+    // Ordered, idempotent DDL. Applied as the admin role (role creation + grants).
+    for sql in [
+        include_str!("../migrations/0001_init.sql"),
+        include_str!("../migrations/0002_roles.sql"),
+        include_str!("../migrations/0003_signals.sql"),
+    ] {
+        sqlx::raw_sql(sql).execute(pool).await?;
+    }
+    Ok(())
+}
+
+pub async fn begin<'a>(
+    pool: &PgPool,
+    tenant: &Tenant,
+) -> Result<Transaction<'static, Postgres>, crate::AppError> {
+    let mut tx = pool.begin().await?;
+    set_scope(&mut tx, tenant).await?;
+    Ok(tx)
+}
+
+pub async fn set_scope(
+    tx: &mut Transaction<'static, Postgres>,
+    tenant: &Tenant,
+) -> Result<(), crate::AppError> {
+    sqlx::query(
+        "select set_config('app.app_id', $1, true), \
+                set_config('app.user_id', $2, true), \
+                set_config('app.scope', $3, true)",
+    )
+    .bind(tenant.app_id.to_string())
+    .bind(tenant.user_id.map(|u| u.to_string()).unwrap_or_default())
+    .bind(if tenant.app_scope { "app" } else { "user" })
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Append one event to a run's journal stream. Committed immediately so a
+/// streaming client sees it without waiting for the run to finish.
+pub async fn emit_event(
+    pool: &PgPool,
+    tenant: &Tenant,
+    run_id: Uuid,
+    event_type: &str,
+    data: Value,
+) -> Result<i32, crate::AppError> {
+    let mut tx = begin(pool, tenant).await?;
+    let seq: i32 = sqlx::query_scalar(
+        "insert into run_events (run_id, app_id, user_id, seq, type, data)
+         values ($1, $2, $3,
+                 coalesce((select max(seq) from run_events where run_id = $1), 0) + 1,
+                 $4, $5)
+         returning seq",
+    )
+    .bind(run_id)
+    .bind(tenant.app_id)
+    .bind(tenant.user_id)
+    .bind(event_type)
+    .bind(data)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("select pg_notify('run_events', $1)")
+        .bind(run_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(seq)
+}
+
+/// Hash-chained, append-only audit ledger. One advisory lock per app serializes
+/// the chain so `verify` can recompute it end to end.
+pub async fn ledger_append(
+    pool: &PgPool,
+    tenant: &Tenant,
+    run_id: Option<Uuid>,
+    actor: &str,
+    action: &str,
+    resource: &str,
+    detail: Value,
+) -> Result<(), crate::AppError> {
+    let mut tx = begin(pool, tenant).await?;
+    sqlx::query("select pg_advisory_xact_lock(hashtext($1))")
+        .bind(tenant.app_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let prev: Option<String> =
+        sqlx::query_scalar("select hash from ledger where app_id = $1 order by id desc limit 1")
+            .bind(tenant.app_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let body = json!({
+        "app_id": tenant.app_id,
+        "user_id": tenant.user_id,
+        "run_id": run_id,
+        "actor": actor,
+        "action": action,
+        "resource": resource,
+        "detail": detail,
+    });
+    let prev_hash = prev.unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(prev_hash.as_bytes());
+    hasher.update(body.to_string().as_bytes());
+    let hash = hex::encode(hasher.finalize());
+
+    sqlx::query(
+        "insert into ledger (app_id, user_id, run_id, actor, action, resource, detail, prev_hash, hash)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .bind(tenant.app_id)
+    .bind(tenant.user_id)
+    .bind(run_id)
+    .bind(actor)
+    .bind(action)
+    .bind(resource)
+    .bind(&body["detail"])
+    .bind(&prev_hash)
+    .bind(&hash)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub fn verify_chain(rows: &[(Option<Uuid>, String, String, Value)]) -> bool {
+    let mut prev = String::new();
+    for (user_id, prev_hash, hash, detail) in rows {
+        if prev_hash != &prev {
+            return false;
+        }
+        let body = json!({
+            "app_id": detail.get("app_id"),
+            "user_id": user_id,
+            "run_id": detail.get("run_id"),
+            "actor": detail.get("actor"),
+            "action": detail.get("action"),
+            "resource": detail.get("resource"),
+            "detail": detail.get("detail"),
+        });
+        let mut hasher = Sha256::new();
+        hasher.update(prev.as_bytes());
+        hasher.update(body.to_string().as_bytes());
+        if hex::encode(hasher.finalize()) != *hash {
+            return false;
+        }
+        prev = hash.clone();
+    }
+    true
+}

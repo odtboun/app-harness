@@ -1,0 +1,258 @@
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::auth::sign_artifact;
+use crate::db::{self, Tenant};
+use crate::engine::{RunCtx, StepIo};
+use crate::providers::llm::{Msg, LlmRequest};
+use crate::providers::media::MediaRequest;
+use crate::AppError;
+
+pub mod chat;
+pub mod studio;
+pub mod subscriptions;
+
+pub async fn dispatch(ctx: &mut RunCtx) -> Result<Value, AppError> {
+    match ctx.run.workflow.as_str() {
+        "chat" => chat::run(ctx).await,
+        "studio_job" => studio::run(ctx).await,
+        "subscription_audit" => subscriptions::run(ctx).await,
+        other => Err(AppError::BadRequest(format!("unknown workflow: {other}"))),
+    }
+}
+
+// ───────────────────────────── step helpers ────────────────────────────────
+
+pub async fn app_config(io: &StepIo) -> Value {
+    sqlx::query_scalar::<_, Value>("select config from apps where id = $1")
+        .bind(io.tenant.app_id)
+        .fetch_optional(&io.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}))
+}
+
+pub fn route_model(cfg: &crate::config::Config, app_cfg: &Value, source: &str) -> String {
+    let cheap_sources = app_cfg
+        .pointer("/routing/cheap_sources")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|s| s.as_str()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if cheap_sources.iter().any(|s| source.eq_ignore_ascii_case(s)) {
+        cfg.llm.cheap_model.clone()
+    } else {
+        app_cfg
+            .pointer("/models/default")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| cfg.llm.default_model.clone())
+    }
+}
+
+pub async fn load_memory(io: &StepIo, limit: i64) -> Vec<(String, Value)> {
+    let Ok(mut tx) = db::begin(&io.pool, &io.tenant).await else {
+        return Vec::new();
+    };
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        "select key, value from memories where app_id = $1 and user_id = $2
+         order by updated_at desc limit $3",
+    )
+    .bind(io.tenant.app_id)
+    .bind(io.tenant.user_id)
+    .bind(limit)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap_or_default();
+    let _ = tx.commit().await;
+    rows
+}
+
+pub async fn save_memory(io: &StepIo, key: &str, value: Value) -> Result<(), AppError> {
+    let mut tx = db::begin(&io.pool, &io.tenant).await?;
+    sqlx::query(
+        "insert into memories (app_id, user_id, key, value) values ($1,$2,$3,$4)
+         on conflict (app_id, user_id, key) do update set value = $4, updated_at = now()",
+    )
+    .bind(io.tenant.app_id)
+    .bind(io.tenant.user_id)
+    .bind(key)
+    .bind(&value)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn store_artifact(
+    io: &StepIo,
+    bytes: Vec<u8>,
+    content_type: &str,
+    kind: &str,
+    meta: Value,
+) -> Result<(Uuid, String), AppError> {
+    let id = Uuid::new_v4();
+    let ext = match content_type {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "audio/mpeg" => "mp3",
+        _ => "bin",
+    };
+    let key = format!(
+        "apps/{}/users/{}/runs/{}/{}.{}",
+        io.tenant.app_id,
+        io.tenant.user_id.map(|u| u.to_string()).unwrap_or_else(|| "none".into()),
+        io.run_id,
+        id,
+        ext
+    );
+    let size = bytes.len() as i64;
+    // S3 (MinIO locally, S3 in prod) — the API never serves from disk directly.
+    io.blobs
+        .put(&key, bytes)
+        .await
+        .map_err(|e| AppError::Other(anyhow::anyhow!("blob put: {e}")))?;
+
+    let mut tx = db::begin(&io.pool, &io.tenant).await?;
+    sqlx::query(
+        "insert into artifacts (id, app_id, user_id, run_id, kind, content_type, size, storage_key, meta)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .bind(id)
+    .bind(io.tenant.app_id)
+    .bind(io.tenant.user_id)
+    .bind(io.run_id)
+    .bind(kind)
+    .bind(content_type)
+    .bind(size)
+    .bind(&key)
+    .bind(&meta)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    ledger(
+        io,
+        "agent",
+        "artifact.created",
+        "artifact",
+        json!({ "artifact_id": id, "kind": kind, "size": size }),
+    )
+    .await?;
+
+    Ok((id, key))
+}
+
+pub fn artifact_url(cfg: &crate::config::Config, app_id: Uuid, id: Uuid) -> String {
+    let exp = chrono::Utc::now().timestamp() + 60 * 60 * 6;
+    let sig = sign_artifact(&cfg.artifact_signing_secret, id, app_id, exp);
+    format!("{}/v1/artifacts/{}?a={}&sig={}", cfg.public_base_url, id, app_id, sig)
+}
+
+pub async fn ledger(
+    io: &StepIo,
+    actor: &str,
+    action: &str,
+    resource: &str,
+    detail: Value,
+) -> Result<(), AppError> {
+    let tenant = Tenant { app_id: io.tenant.app_id, user_id: io.tenant.user_id, app_scope: false };
+    db::ledger_append(&io.pool, &tenant, Some(io.run_id), actor, action, resource, detail).await
+}
+
+/// Exactly-once external side effect: the idempotency key is unique per app, so a
+/// replay after a crash returns the recorded result instead of calling again.
+pub async fn apply_side_effect(
+    io: &StepIo,
+    kind: &str,
+    idempotency_key: &str,
+    result: Value,
+) -> Result<(bool, Value), AppError> {
+    let mut tx = db::begin(&io.pool, &io.tenant).await?;
+    let inserted: Option<(Uuid, Value)> = sqlx::query_as(
+        "insert into side_effects (app_id, user_id, run_id, kind, idempotency_key, status, result)
+         values ($1,$2,$3,$4,$5,'applied',$6)
+         on conflict (app_id, idempotency_key) do nothing
+         returning id, result",
+    )
+    .bind(io.tenant.app_id)
+    .bind(io.tenant.user_id)
+    .bind(io.run_id)
+    .bind(kind)
+    .bind(idempotency_key)
+    .bind(&result)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    match inserted {
+        Some((_, recorded)) => Ok((true, recorded)),
+        None => {
+            let existing: Option<Value> = sqlx::query_scalar(
+                "select result from side_effects where app_id = $1 and idempotency_key = $2",
+            )
+            .bind(io.tenant.app_id)
+            .bind(idempotency_key)
+            .fetch_optional(&io.pool)
+            .await?;
+            Ok((false, existing.unwrap_or(json!({}))))
+        }
+    }
+}
+
+pub async fn meter(io: &StepIo, kind: &str, quantity: f64, unit: &str, cost_micros: i64) {
+    let mut tx = match db::begin(&io.pool, &io.tenant).await {
+        Ok(tx) => tx,
+        Err(_) => return,
+    };
+    let _ = sqlx::query(
+        "insert into usage_records (app_id, user_id, run_id, kind, quantity, unit, cost_micros)
+         values ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(io.tenant.app_id)
+    .bind(io.tenant.user_id)
+    .bind(io.run_id)
+    .bind(kind)
+    .bind(quantity)
+    .bind(unit)
+    .bind(cost_micros)
+    .execute(&mut *tx)
+    .await;
+    let _ = tx.commit().await;
+}
+
+pub fn system_prompt(app_cfg: &Value, default_prompt: &str) -> String {
+    app_cfg
+        .pointer("/prompts/system")
+        .and_then(|v| v.as_str())
+        .unwrap_or(default_prompt)
+        .to_string()
+}
+
+pub fn request(
+    model: String,
+    messages: Vec<Msg>,
+    task: &str,
+    json_mode: bool,
+) -> LlmRequest {
+    LlmRequest {
+        model,
+        messages,
+        temperature: 0.7,
+        max_tokens: 900,
+        json_mode,
+        task: task.to_string(),
+    }
+}
+
+pub fn media_request(prompt: String, negative: Option<String>, count: u8, seed: u64) -> MediaRequest {
+    MediaRequest {
+        prompt,
+        negative_prompt: negative,
+        count,
+        width: 768,
+        height: 960,
+        seed,
+        variant: (seed % 4) as u8,
+    }
+}

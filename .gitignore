@@ -1,0 +1,20 @@
+# build output
+/target
+node_modules/
+packages/sdk/dist/
+apps/demo-mobile/.expo/
+apps/demo-mobile/dist/
+
+# local sandbox state (postgres data lives outside; this is blobs, logs, pids)
+/.data
+
+# secrets / local env
+.env
+.env.local
+apps/demo-mobile/.env.local
+
+# noise
+*.log
+.DS_Store
+.idea/
+.vscode/
