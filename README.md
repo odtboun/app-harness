@@ -5,11 +5,22 @@
 ## Run it (the working sandbox)
 
 ```bash
-make dev     # Postgres + MinIO(S3) + migrations + two demo apps + API + durable worker
+make dev     # native sandbox: Postgres + MinIO(S3) + migrations + demo apps + API + worker
 make ios     # Expo dev server + iOS simulator (Android: make android)
 make e2e     # 29 acceptance checks, including a hard-kill durability drill
 make doctor  # what is wired, what is mocked
 ```
+
+Optional prod-shaped path (containers, AWS emulator instead of MinIO):
+
+```bash
+make up      # api + worker + postgres + floci(AWS) + signal sink, all in Docker
+make keys    # point the Expo app at the containerised sandbox
+make down
+```
+
+Both paths serve `:8080`; run one at a time. `node e2e/docker-smoke.mjs` proves the container path,
+including killing the worker *container* mid-job and resuming.
 
 - **What is built and what it proves:** [`docs/MVP_SCOPE.md`](docs/MVP_SCOPE.md)
 - **How it is built (durability, isolation, DDIA properties):** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)

@@ -1,0 +1,149 @@
+# Containerised sandbox: the same topology as prod (API + workers as separate
+# containers, managed Postgres, S3-compatible object storage) plus an AWS-shaped
+# emulator for the services v1 adds (SQS, Secrets Manager, CloudWatch).
+#
+#   docker compose up -d --build
+#   docker compose logs -f api worker
+#   docker compose exec api cat /app/.data/demo-apps.json
+#
+# Host ports are offset from the native sandbox (5433 for Postgres) so both can
+# run at the same time.
+name: agentos
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: agentos
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d agentos"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # floci = local AWS (S3, SQS, Secrets Manager, CloudWatch, Cognito, ...).
+  # Anything our infra layer speaks that we have not needed yet is already here.
+  floci:
+    image: floci/floci:latest
+    environment:
+      FLOCI_HOSTNAME: floci
+      FLOCI_SERVICES_UI_ENABLED: "false"
+      FLOCI_STORAGE_MODE: persistent
+      FLOCI_STORAGE_PERSISTENT_PATH: /data
+    ports:
+      - "4566:4566"
+    volumes:
+      - flocidata:/data
+
+  # one-shot: create the artifacts bucket in the emulator
+  create-bucket:
+    image: amazon/aws-cli:latest
+    environment:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        for i in $$(seq 1 60); do
+          aws --endpoint-url http://floci:4566 s3api head-bucket --bucket agentos-artifacts 2>/dev/null && exit 0;
+          aws --endpoint-url http://floci:4566 s3 mb s3://agentos-artifacts 2>/dev/null && echo "bucket ready" && exit 0;
+          sleep 1;
+        done; echo "floci did not become ready" >&2; exit 1
+    depends_on:
+      - floci
+
+  # one-shot: schema + demo apps (keys land in the shared volume)
+  init:
+    build: .
+    command: ["/bin/sh", "-c", "agentos migrate && agentos seed"]
+    environment:
+      DATABASE_ADMIN_URL: postgres://postgres:postgres@postgres:5432/agentos
+      DATABASE_URL: postgres://agentos_app:agentos_app@postgres:5432/agentos
+      AGENTOS_DATA_DIR: /app/.data
+      PUBLIC_BASE_URL: http://localhost:8080
+    volumes:
+      - appdata:/app/.data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build: .
+    command: ["agentos", "serve"]
+    environment:
+      DATABASE_URL: postgres://agentos_app:agentos_app@postgres:5432/agentos
+      BIND_ADDR: 0.0.0.0:8080
+      PUBLIC_BASE_URL: http://localhost:8080
+      JWT_SECRET: dev-only-jwt-secret-change-me
+      ADMIN_KEY: agnt_admin_dev_key
+      ARTIFACT_SIGNING_SECRET: dev-only-artifact-secret
+      S3_ENDPOINT: http://floci:4566
+      S3_BUCKET: agentos-artifacts
+      S3_ACCESS_KEY: test
+      S3_SECRET_KEY: test
+      S3_REGION: us-east-1
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      MEDIA_PROVIDER: ${MEDIA_PROVIDER:-mock}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      FAL_KEY: ${FAL_KEY:-}
+      AGENTOS_DATA_DIR: /app/.data
+    ports:
+      - "8080:8080"
+    volumes:
+      - appdata:/app/.data
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      create-bucket:
+        condition: service_completed_successfully
+
+  worker:
+    build: .
+    command: ["agentos", "worker"]
+    environment:
+      DATABASE_URL: postgres://agentos_app:agentos_app@postgres:5432/agentos
+      JWT_SECRET: dev-only-jwt-secret-change-me
+      LEASE_SECONDS: "20"
+      WORKER_CONCURRENCY: "4"
+      S3_ENDPOINT: http://floci:4566
+      S3_BUCKET: agentos-artifacts
+      S3_ACCESS_KEY: test
+      S3_SECRET_KEY: test
+      S3_REGION: us-east-1
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      MEDIA_PROVIDER: ${MEDIA_PROVIDER:-mock}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      FAL_KEY: ${FAL_KEY:-}
+      SIGNAL_WEBHOOK_URL: http://sink:8099/events
+      AGENTOS_DATA_DIR: /app/.data
+    volumes:
+      - appdata:/app/.data
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  # local stand-in for Meta CAPI / Google / a customer webhook
+  sink:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "scripts/signal-sink.mjs"]
+    environment:
+      SINK_PORT: "8099"
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - sinkdata:/app/.data
+    ports:
+      - "8099:8099"
+
+volumes:
+  pgdata:
+  flocidata:
+  appdata:
+  sinkdata:
