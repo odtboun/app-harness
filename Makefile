@@ -6,7 +6,7 @@ help:
 	@echo "make setup    install node deps + build the SDK and the Rust binaries"
 	@echo "make dev      boot the native sandbox (postgres, minio, api, worker, sink)"
 	@echo "make stop     stop api + worker + sink"
-	@echo "make e2e      38 acceptance checks (kill/restart, retry, stream reconnect, isolation)"
+	@echo "make e2e      39 acceptance checks (kill/restart, retry, stream reconnect, isolation)"
 	@echo "make ios      open the demo app in the iOS simulator (Android: make android)"
 	@echo "make doctor   check local wiring"
 	@echo "make seed     re-seed demo apps and rewrite client keys"

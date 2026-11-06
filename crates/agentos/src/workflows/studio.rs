@@ -180,6 +180,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         let images = accepted.clone();
         async move {
             crate::signals::notify_user(
+                &io.cfg,
                 &io.pool,
                 &io.tenant,
                 Some(io.run_id),

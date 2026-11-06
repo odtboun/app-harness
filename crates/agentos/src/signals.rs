@@ -15,6 +15,7 @@ fn sha256_hex(input: &str) -> String {
 
 /// In-app notification inbox (source of truth) + push adapter seam.
 pub async fn notify_user(
+    cfg: &crate::config::Config,
     pool: &sqlx::PgPool,
     tenant: &Tenant,
     run_id: Option<Uuid>,
@@ -49,16 +50,14 @@ pub async fn notify_user(
             )
             .await;
         }
-        // Push adapter: APNs/FCM is a v1 delivery detail. The device also receives
-        // these over SSE and in the inbox, so the sandbox needs no certificates.
-        let tokens: Vec<String> =
-            sqlx::query_scalar("select token from devices where app_id = $1 and user_id = $2")
-                .bind(tenant.app_id)
-                .bind(tenant.user_id)
-                .fetch_all(pool)
-                .await
-                .unwrap_or_default();
-        tracing::info!(devices = tokens.len(), title, "push notification queued");
+        // The inbox above is the source of truth; push is best-effort. A push
+        // failure must never fail or delay the run that produced the notification.
+        let msg = crate::push::PushMessage {
+            title: title.to_string(),
+            body: body.to_string(),
+            data: data.clone(),
+        };
+        crate::push::deliver(cfg, pool, tenant, &msg).await;
     }
 }
 

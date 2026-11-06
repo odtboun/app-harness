@@ -381,6 +381,7 @@ impl RunCtx {
         )
         .await;
         crate::signals::notify_user(
+            &self.cfg,
             &self.pool,
             &self.tenant,
             Some(self.run.id),

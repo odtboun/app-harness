@@ -16,7 +16,7 @@ ad accounts actually need.
 ```bash
 make setup    # node deps + SDK build + cargo build
 make dev      # postgres, minio(S3), migrations, 2 demo apps, API, worker, signal sink
-make e2e      # 38 acceptance checks, incl. killing the worker mid-job
+make e2e      # 39 acceptance checks, incl. killing the worker mid-job
 make ios      # demo app in the iOS simulator     (android: make android)
 ```
 
@@ -118,7 +118,7 @@ Sign in with two different user ids to see the isolation proof — the second us
 ## Prove it
 
 ```bash
-make e2e           # native: 38 checks, ~2.5 min
+make e2e           # native: 39 checks, ~2.5 min
 make e2e-docker    # container path: 9 checks, includes killing the worker *container*
 ```
 
@@ -327,7 +327,8 @@ single Postgres: M0 proves correctness, not throughput. Full list in
 |---|---|
 | [`docs/MVP_SCOPE.md`](docs/MVP_SCOPE.md) | what the MVP proves, claim by claim, and how to disprove it |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | engine semantics, isolation model, DDIA properties, failure modes |
-| [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | what runs in production: cloud choice, services, DB/queue/cache/observability, and what I'd change from the current plan |
+| [`docs/ARCHITECTURE_STAGES.md`](docs/ARCHITECTURE_STAGES.md) | the three stages (local → pilot → commercial), the workbench/runtime split, and what must be true before each stage |
+| [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | production cloud choice, services, DB/queue/cache/observability, cost tiers, and what I'd change from the current plan |
 | [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary, open decisions |
 | [`docs/STRATEGY.md`](docs/STRATEGY.md) | positioning, market, pricing, pitch |
 | [`docs/BUILD_BRIEF.md`](docs/BUILD_BRIEF.md) | original engineering brief (historical) |

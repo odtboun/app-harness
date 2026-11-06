@@ -198,6 +198,7 @@ async fn execute(
                 )
                 .await;
                 signals::notify_user(
+                    &state.cfg,
                     &state.pool,
                     &tenant,
                     Some(run_id),
