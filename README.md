@@ -327,6 +327,7 @@ single Postgres: M0 proves correctness, not throughput. Full list in
 |---|---|
 | [`docs/MVP_SCOPE.md`](docs/MVP_SCOPE.md) | what the MVP proves, claim by claim, and how to disprove it |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | engine semantics, isolation model, DDIA properties, failure modes |
-| [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary |
+| [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | what runs in production: cloud choice, services, DB/queue/cache/observability, and what I'd change from the current plan |
+| [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary, open decisions |
 | [`docs/STRATEGY.md`](docs/STRATEGY.md) | positioning, market, pricing, pitch |
 | [`docs/BUILD_BRIEF.md`](docs/BUILD_BRIEF.md) | original engineering brief (historical) |
