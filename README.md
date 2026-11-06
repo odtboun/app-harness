@@ -118,8 +118,9 @@ Sign in with two different user ids to see the isolation proof — the second us
 ## Prove it
 
 ```bash
-make e2e           # native: 39 checks, ~2.5 min
-make e2e-docker    # container path: 9 checks, includes killing the worker *container*
+make e2e            # runtime: 39 checks, ~2.5 min
+make e2e-workbench  # control plane: 16 checks (apps, keys, audit, rotation, CLI)
+make e2e-docker     # container path: 9 checks, includes killing the worker *container*
 ```
 
 Every push runs the same suite on GitHub Actions (`.github/workflows/ci.yml`): `fmt` + `clippy -D warnings`
@@ -142,6 +143,25 @@ The suite asserts the claims, not just the happy path:
 
 ---
 
+## Workbench (the control plane)
+
+The runtime serves the app's end users; the workbench is how *you* operate it. Same program, separate
+surface, separate blast radius — a workbench deploy must never touch streaming.
+
+```bash
+agentos apps list                                   # every app + users, runs, spend, protected users
+agentos apps create --name "Luma" --slug luma --config '{"plan":"pilot"}'
+agentos apps config --app <id> --secret-key sk_… --json '{"limits":{"runs_per_day_per_user":50}}'
+agentos apps overview --app <id> --secret-key sk_…
+agentos apps rotate --app <id> --secret-key sk_…    # revokes every live session token
+agentos runs   --app <id> --secret-key sk_… --status waiting
+agentos ledger --app <id> --secret-key sk_… --verify
+```
+
+`apps list` (bootstrap key) is the operator landing page; everything else is scoped to one app's secret
+key. Every mutation — app creation, config change, key rotation — lands in the app's hash-chained audit
+ledger with `actor=admin`, so the audit trail covers the control plane too, not just runs.
+
 ## API
 
 Client routes take `Authorization: Bearer <user JWT>`; admin routes take `x-secret-key: sk_…`
@@ -160,8 +180,9 @@ Client routes take `Authorization: Bearer <user JWT>`; admin routes take `x-secr
 | `GET /v1/usage` | spend, protected users, limits |
 | `POST /v1/events` | client conversion event (deduplicated server-side) |
 | `GET /v1/notifications` · `POST /v1/devices` | inbox + push token registration |
-| `POST /v1/admin/apps` · `GET/PATCH /v1/admin/apps/{id}` | create app, rotate keys, patch config |
-| `GET /v1/admin/apps/{id}/overview` · `/signals` | ops view: runs, spend, outbox |
+| `GET/POST /v1/admin/apps` · `GET/PATCH /v1/admin/apps/{id}` | list apps, create, patch config |
+| `POST /v1/admin/apps/{id}/rotate-keys` | new keys **and** revoke live session tokens |
+| `GET /v1/admin/apps/{id}/overview` · `/runs` · `/ledger` · `/signals` | ops views: spend, all users' runs, audit + chain verify, outbox |
 
 ---
 

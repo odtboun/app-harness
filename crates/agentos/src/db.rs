@@ -55,6 +55,7 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
         include_str!("../migrations/0001_init.sql"),
         include_str!("../migrations/0002_roles.sql"),
         include_str!("../migrations/0003_signals.sql"),
+        include_str!("../migrations/0004_workbench.sql"),
     ] {
         sqlx::raw_sql(sql).execute(pool).await?;
     }
@@ -130,7 +131,16 @@ pub async fn ledger_append(
     resource: &str,
     detail: Value,
 ) -> Result<(), crate::AppError> {
-    let mut tx = begin(pool, tenant).await?;
+    // The hash chain is per APP, but reads under RLS are scoped to one user. Reading
+    // the previous hash in user scope would build one interleaved chain per user and
+    // make app-wide verification impossible, so the append runs in app scope: the
+    // row is still attributed to the calling tenant's user, and app_id is enforced.
+    let chain_scope = Tenant {
+        app_id: tenant.app_id,
+        user_id: tenant.user_id,
+        app_scope: true,
+    };
+    let mut tx = begin(pool, &chain_scope).await?;
     sqlx::query("select pg_advisory_xact_lock(hashtext($1))")
         .bind(tenant.app_id.to_string())
         .execute(&mut *tx)

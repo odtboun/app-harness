@@ -48,5 +48,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "▸ acceptance suite"
+echo "▸ acceptance suite (runtime)"
 node e2e/acceptance.mjs
+
+echo "▸ workbench suite (control plane)"
+node e2e/workbench.mjs

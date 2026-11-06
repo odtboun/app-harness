@@ -64,12 +64,14 @@ pub async fn create(
         .pointer("/session/ttl_seconds")
         .and_then(|v| v.as_i64())
         .unwrap_or(86_400);
+    let session_epoch = state.session_epoch(app_id).await.unwrap_or(1);
     let (token, exp) = auth::issue_token(
         &state.cfg,
         app_id,
         user_id,
         &req.external_user_id,
         Duration::seconds(ttl_seconds),
+        session_epoch,
     )?;
 
     db::ledger_append(
