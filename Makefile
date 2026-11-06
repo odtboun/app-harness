@@ -1,20 +1,32 @@
-.PHONY: help dev stop seed migrate build e2e e2e-docker doctor clean-reset ios android up down logs keys docker-keys
+.PHONY: help setup dev stop seed migrate build e2e e2e-docker doctor clean-reset ios android up down logs keys docker-keys
 
 help:
-	@echo "make dev      boot the whole local sandbox (postgres, s3, api, worker)"
+	@echo "first run:   make setup && make dev"
+	@echo ""
+	@echo "make setup    install node deps + build the SDK and the Rust binaries"
+	@echo "make dev      boot the native sandbox (postgres, minio, api, worker, sink)"
 	@echo "make stop     stop api + worker + sink"
-	@echo "make e2e      run the acceptance suite (needs 'make dev' once)"
-	@echo "make ios      build the SDK + open the demo app in the iOS simulator"
+	@echo "make e2e      37 acceptance checks (kill/restart, retry, stream reconnect, isolation)"
+	@echo "make ios      open the demo app in the iOS simulator (Android: make android)"
 	@echo "make doctor   check local wiring"
 	@echo "make seed     re-seed demo apps and rewrite client keys"
 	@echo "make reset    drop demo app data and re-seed"
 	@echo ""
 	@echo "docker path (optional, prod-shaped):"
 	@echo "make up       docker compose up -d --build (api+worker+postgres+floci+sink)"
-	@echo "make down      docker compose down"
-	@echo "make logs      follow api + worker logs"
+	@echo "make down     docker compose down"
+	@echo "make logs     follow api + worker logs"
 	@echo "make e2e-docker  container-path smoke: kill worker container, resume, signals"
-	@echo "make keys      point the Expo app at the containerised sandbox"
+	@echo "make keys     point the Expo app at the containerised sandbox"
+	@echo ""
+	@echo "requires: rust, node 22, postgres 16, minio+mc (or docker+colima), xcode for iOS"
+
+setup:
+	@npm --prefix packages/sdk install --no-audit --no-fund
+	@npm --prefix apps/demo-mobile install --no-audit --no-fund
+	@npm --prefix packages/sdk run build
+	@cargo build
+	@echo "setup done"
 
 dev:
 	@bash scripts/dev.sh
