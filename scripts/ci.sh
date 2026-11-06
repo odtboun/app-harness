@@ -31,6 +31,8 @@ curl -sf http://127.0.0.1:8080/v1/health > /dev/null || { echo "api did not star
 
 echo "▸ worker (lease 5s, chaos enabled for retry drills)"
 SIGNAL_WEBHOOK_URL="http://127.0.0.1:8099/events" \
+PUSH_PROVIDER=expo \
+EXPO_PUSH_URL="http://127.0.0.1:8099/expo-push" \
 ALLOW_CHAOS=true \
 LEASE_SECONDS=5 \
 WORKER_CONCURRENCY=3 \

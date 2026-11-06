@@ -18,6 +18,7 @@ pub struct Config {
     pub media: MediaConfig,
     pub s3: S3Config,
     pub signal_webhook: Option<String>,
+    pub push: PushConfig,
     pub data_dir: String,
 }
 
@@ -39,6 +40,13 @@ pub struct MediaConfig {
     pub base_url: String,
     pub model: String,
     pub price_micros_per_image: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct PushConfig {
+    /// `log` (default, no third party) or `expo` (Expo Push Service, free, no certs)
+    pub provider: String,
+    pub expo_url: String,
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +113,10 @@ impl Config {
             signal_webhook: env::var("SIGNAL_WEBHOOK_URL")
                 .ok()
                 .filter(|v| !v.is_empty()),
+            push: PushConfig {
+                provider: var("PUSH_PROVIDER", "log"),
+                expo_url: var("EXPO_PUSH_URL", "https://exp.host/--/api/v2/push/send"),
+            },
             data_dir: var("AGENTOS_DATA_DIR", "./.data"),
         }
     }

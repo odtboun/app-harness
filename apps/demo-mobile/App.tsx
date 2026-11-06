@@ -70,6 +70,20 @@ async function primeNotifications() {
     await Notifications.requestPermissionsAsync();
   } catch {}
 }
+
+/**
+ * Expo Push Service token (free, fans out to APNs/FCM — no certificates).
+ * Not available in Expo Go on a simulator, so failure is expected and ignored;
+ * a dev build or TestFlight binary gets a real token.
+ */
+async function registerPush(session: Session) {
+  try {
+    const token = await Notifications.getExpoPushTokenAsync();
+    await session.registerDevice(Platform.OS === "ios" ? "ios" : "android", token.data);
+  } catch {
+    /* simulator / Expo Go: inbox + SSE still deliver the notification */
+  }
+}
 function notifyNow(title: string, body: string) {
   try {
     Notifications.scheduleNotificationAsync({ content: { title, body }, trigger: null });
@@ -125,6 +139,7 @@ export default function App() {
       });
       setSession(s);
       primeNotifications();
+      registerPush(s);
     } catch (e: any) {
       setError(e?.message ?? String(e));
     } finally {

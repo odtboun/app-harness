@@ -52,6 +52,8 @@ function startWorker(extraEnv = {}) {
       LEASE_SECONDS: "5",
       WORKER_CONCURRENCY: "3",
       SIGNAL_WEBHOOK_URL: `${SINK}/events`,
+      PUSH_PROVIDER: "expo",
+      EXPO_PUSH_URL: `${SINK}/expo-push`,
       ALLOW_CHAOS: "true",
       ...extraEnv,
     },
@@ -107,6 +109,8 @@ async function main() {
 
   const session = await api.session(userA, { meta: { source: "tiktok", platform: "ios" } });
   const a = session;
+  const deviceToken = `ExponentPushToken[e2e-${stamp}]`;
+  await a.registerDevice("ios", deviceToken);
 
   // ── 1. key protection ─────────────────────────────────────────────────────
   const jwtPayload = JSON.parse(Buffer.from(a.token.split(".")[1], "base64url").toString());
@@ -385,6 +389,16 @@ async function main() {
     "exhausted retries land in failed with the error recorded",
     failed.run.attempts >= 3 && !!failed.run.error,
     `attempts=${failed.run.attempts}`
+  );
+  const pushes = await until(async () => {
+    const body = await (await fetch(`${SINK}/pushes`)).json();
+    const hit = body.pushes.find((p) => p.payload?.title === "A run could not finish");
+    return hit ? body.pushes : null;
+  }, { timeout: 30_000, label: "push delivery to the provider" });
+  check(
+    "push is delivered through the configured provider (Expo contract)",
+    pushes.some((p) => p.payload?.to === deviceToken && p.payload?.body),
+    `${pushes.length} push(es) to ${deviceToken.slice(0, 22)}…`
   );
 
   const idemKey = `idem-${stamp}`;
