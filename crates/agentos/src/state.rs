@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::blobs::BlobStore;
 use crate::config::Config;
-use crate::providers::media::Media;
 use crate::providers::llm::Llm;
+use crate::providers::media::Media;
 use sqlx::PgPool;
 
 #[derive(Clone)]

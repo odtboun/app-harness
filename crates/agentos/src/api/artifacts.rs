@@ -23,7 +23,9 @@ pub async fn get_one(
     Query(q): Query<ArtifactQuery>,
 ) -> Result<Response<Body>, AppError> {
     if !verify_artifact_signature(&state.cfg.artifact_signing_secret, id, q.a, &q.sig) {
-        return Err(AppError::Forbidden("invalid or expired artifact signature".into()));
+        return Err(AppError::Forbidden(
+            "invalid or expired artifact signature".into(),
+        ));
     }
     let tenant = Tenant::app(q.a);
     let mut tx = db::begin(&state.pool, &tenant).await?;

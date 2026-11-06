@@ -37,7 +37,11 @@ pub async fn create_app(
     .bind(&publishable)
     .bind(hash_secret(&secret))
     .bind(&prefix)
-    .bind(if body.config.is_null() { json!({}) } else { body.config.clone() })
+    .bind(if body.config.is_null() {
+        json!({})
+    } else {
+        body.config.clone()
+    })
     .fetch_one(&state.pool)
     .await
     .map_err(|e| match e {
@@ -72,7 +76,8 @@ pub async fn get_app(
     .bind(id)
     .fetch_optional(&state.pool)
     .await?;
-    app.map(Json).ok_or_else(|| AppError::NotFound("app not found".into()))
+    app.map(Json)
+        .ok_or_else(|| AppError::NotFound("app not found".into()))
 }
 
 #[derive(Deserialize)]

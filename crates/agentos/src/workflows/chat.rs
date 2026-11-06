@@ -77,7 +77,11 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     let system = format!(
         "{}\n\nWhat you remember about this user:\n{}",
         system_prompt(&app_cfg, DEFAULT_PROMPT),
-        if memory_context.is_empty() { "(nothing yet)".to_string() } else { memory_context }
+        if memory_context.is_empty() {
+            "(nothing yet)".to_string()
+        } else {
+            memory_context
+        }
     );
 
     let mut history = Vec::new();
@@ -100,18 +104,17 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             let pump_io = io.clone();
             let pump = tokio::spawn(async move {
                 while let Some(delta) = rx.recv().await {
-                    pump_io
-                        .emit("token", json!({ "delta": delta }))
-                        .await;
+                    pump_io.emit("token", json!({ "delta": delta })).await;
                 }
             });
-            let sink: crate::providers::llm::DeltaSink =
-                std::sync::Arc::new(move |delta: &str| {
-                    let _ = tx.send(delta.to_string());
-                });
-            let out = io.llm.complete(req.clone(), sink).await.map_err(|e| {
-                AppError::Other(anyhow::anyhow!("llm: {e}"))
-            })?;
+            let sink: crate::providers::llm::DeltaSink = std::sync::Arc::new(move |delta: &str| {
+                let _ = tx.send(delta.to_string());
+            });
+            let out = io
+                .llm
+                .complete(req.clone(), sink)
+                .await
+                .map_err(|e| AppError::Other(anyhow::anyhow!("llm: {e}")))?;
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;
             Ok::<_, AppError>(out)
         })

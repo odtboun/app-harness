@@ -4,7 +4,7 @@ use uuid::Uuid;
 use crate::auth::sign_artifact;
 use crate::db::{self, Tenant};
 use crate::engine::{RunCtx, StepIo};
-use crate::providers::llm::{Msg, LlmRequest};
+use crate::providers::llm::{LlmRequest, Msg};
 use crate::providers::media::MediaRequest;
 use crate::AppError;
 
@@ -101,7 +101,10 @@ pub async fn store_artifact(
     let key = format!(
         "apps/{}/users/{}/runs/{}/{}.{}",
         io.tenant.app_id,
-        io.tenant.user_id.map(|u| u.to_string()).unwrap_or_else(|| "none".into()),
+        io.tenant
+            .user_id
+            .map(|u| u.to_string())
+            .unwrap_or_else(|| "none".into()),
         io.run_id,
         id,
         ext
@@ -146,7 +149,10 @@ pub async fn store_artifact(
 pub fn artifact_url(cfg: &crate::config::Config, app_id: Uuid, id: Uuid) -> String {
     let exp = chrono::Utc::now().timestamp() + 60 * 60 * 6;
     let sig = sign_artifact(&cfg.artifact_signing_secret, id, app_id, exp);
-    format!("{}/v1/artifacts/{}?a={}&sig={}", cfg.public_base_url, id, app_id, sig)
+    format!(
+        "{}/v1/artifacts/{}?a={}&sig={}",
+        cfg.public_base_url, id, app_id, sig
+    )
 }
 
 pub async fn ledger(
@@ -156,8 +162,21 @@ pub async fn ledger(
     resource: &str,
     detail: Value,
 ) -> Result<(), AppError> {
-    let tenant = Tenant { app_id: io.tenant.app_id, user_id: io.tenant.user_id, app_scope: false };
-    db::ledger_append(&io.pool, &tenant, Some(io.run_id), actor, action, resource, detail).await
+    let tenant = Tenant {
+        app_id: io.tenant.app_id,
+        user_id: io.tenant.user_id,
+        app_scope: false,
+    };
+    db::ledger_append(
+        &io.pool,
+        &tenant,
+        Some(io.run_id),
+        actor,
+        action,
+        resource,
+        detail,
+    )
+    .await
 }
 
 /// Exactly-once external side effect: the idempotency key is unique per app, so a
@@ -229,12 +248,7 @@ pub fn system_prompt(app_cfg: &Value, default_prompt: &str) -> String {
         .to_string()
 }
 
-pub fn request(
-    model: String,
-    messages: Vec<Msg>,
-    task: &str,
-    json_mode: bool,
-) -> LlmRequest {
+pub fn request(model: String, messages: Vec<Msg>, task: &str, json_mode: bool) -> LlmRequest {
     LlmRequest {
         model,
         messages,
@@ -245,7 +259,12 @@ pub fn request(
     }
 }
 
-pub fn media_request(prompt: String, negative: Option<String>, count: u8, seed: u64) -> MediaRequest {
+pub fn media_request(
+    prompt: String,
+    negative: Option<String>,
+    count: u8,
+    seed: u64,
+) -> MediaRequest {
     MediaRequest {
         prompt,
         negative_prompt: negative,

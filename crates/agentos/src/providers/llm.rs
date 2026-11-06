@@ -14,13 +14,22 @@ pub struct Msg {
 
 impl Msg {
     pub fn system(content: impl Into<String>) -> Self {
-        Self { role: "system".into(), content: content.into() }
+        Self {
+            role: "system".into(),
+            content: content.into(),
+        }
     }
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: "user".into(), content: content.into() }
+        Self {
+            role: "user".into(),
+            content: content.into(),
+        }
     }
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self { role: "assistant".into(), content: content.into() }
+        Self {
+            role: "assistant".into(),
+            content: content.into(),
+        }
     }
 }
 
@@ -115,14 +124,24 @@ impl Llm for OpenRouter {
             while let Some(pos) = buf.find("\n\n") {
                 let frame: String = buf.drain(..pos + 2).collect();
                 for line in frame.lines() {
-                    let Some(data) = line.strip_prefix("data: ") else { continue };
+                    let Some(data) = line.strip_prefix("data: ") else {
+                        continue;
+                    };
                     if data.trim() == "[DONE]" {
                         continue;
                     }
-                    let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+                    let Ok(v) = serde_json::from_str::<Value>(data) else {
+                        continue;
+                    };
                     if let Some(usage) = v.get("usage").filter(|u| !u.is_null()) {
-                        tokens_in = usage.get("prompt_tokens").and_then(|t| t.as_i64()).unwrap_or(tokens_in);
-                        tokens_out = usage.get("completion_tokens").and_then(|t| t.as_i64()).unwrap_or(tokens_out);
+                        tokens_in = usage
+                            .get("prompt_tokens")
+                            .and_then(|t| t.as_i64())
+                            .unwrap_or(tokens_in);
+                        tokens_out = usage
+                            .get("completion_tokens")
+                            .and_then(|t| t.as_i64())
+                            .unwrap_or(tokens_out);
                     }
                     if let Some(delta_text) = v
                         .pointer("/choices/0/delta/content")
@@ -183,7 +202,11 @@ fn pick<'a>(seed: u64, options: &[&'a str]) -> &'a str {
 }
 
 pub fn mock_text(req: &LlmRequest) -> String {
-    let last = req.messages.last().map(|m| m.content.clone()).unwrap_or_default();
+    let last = req
+        .messages
+        .last()
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
     let seed = hash(&format!("{}:{}", req.task, last));
     match req.task.as_str() {
         "plan" => {

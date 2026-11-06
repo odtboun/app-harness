@@ -60,10 +60,7 @@ impl Config {
         let media_provider = var("MEDIA_PROVIDER", "mock");
         let s3_endpoint = env::var("S3_ENDPOINT").ok().filter(|v| !v.is_empty());
         Self {
-            database_url: var(
-                "DATABASE_URL",
-                "postgres://localhost:5432/agentos",
-            ),
+            database_url: var("DATABASE_URL", "postgres://localhost:5432/agentos"),
             bind_addr: var("BIND_ADDR", "0.0.0.0:8080"),
             public_base_url: var("PUBLIC_BASE_URL", "http://localhost:8080"),
             jwt_secret: var("JWT_SECRET", "dev-only-jwt-secret-change-me"),
@@ -71,7 +68,10 @@ impl Config {
             artifact_signing_secret: var("ARTIFACT_SIGNING_SECRET", "dev-only-artifact-secret"),
             worker_concurrency: var("WORKER_CONCURRENCY", "4").parse().unwrap_or(4),
             lease_seconds: var("LEASE_SECONDS", "20").parse().unwrap_or(20),
-            allow_chaos: matches!(var("ALLOW_CHAOS", "false").to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+            allow_chaos: matches!(
+                var("ALLOW_CHAOS", "false").to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ),
             worker_id: var("WORKER_ID", &format!("worker-{}", std::process::id())),
             llm: LlmConfig {
                 provider: llm_provider,
@@ -102,7 +102,9 @@ impl Config {
                 secret_key: var("S3_SECRET_KEY", "minioadmin"),
                 region: var("S3_REGION", "us-east-1"),
             },
-            signal_webhook: env::var("SIGNAL_WEBHOOK_URL").ok().filter(|v| !v.is_empty()),
+            signal_webhook: env::var("SIGNAL_WEBHOOK_URL")
+                .ok()
+                .filter(|v| !v.is_empty()),
             data_dir: var("AGENTOS_DATA_DIR", "./.data"),
         }
     }

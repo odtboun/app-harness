@@ -122,6 +122,10 @@ make e2e           # native: 38 checks, ~2.5 min
 make e2e-docker    # container path: 9 checks, includes killing the worker *container*
 ```
 
+Every push runs the same suite on GitHub Actions (`.github/workflows/ci.yml`): `fmt` + `clippy -D warnings`
++ TypeScript checks, the acceptance run against a real Postgres and MinIO, and a Docker image build.
+Locally, `bash scripts/ci.sh` runs exactly what CI runs.
+
 The suite asserts the claims, not just the happy path:
 
 | Claim | How it's tested |

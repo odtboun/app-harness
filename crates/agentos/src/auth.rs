@@ -146,12 +146,7 @@ pub fn sign_artifact(secret: &str, artifact_id: Uuid, app_id: Uuid, expires_at: 
     format!("{expires_at}.{}", hex::encode(mac.finalize().into_bytes()))
 }
 
-pub fn verify_artifact_signature(
-    secret: &str,
-    artifact_id: Uuid,
-    app_id: Uuid,
-    sig: &str,
-) -> bool {
+pub fn verify_artifact_signature(secret: &str, artifact_id: Uuid, app_id: Uuid, sig: &str) -> bool {
     let Some((exp, mac)) = sig.split_once('.') else {
         return false;
     };

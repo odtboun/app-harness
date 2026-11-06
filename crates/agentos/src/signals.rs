@@ -22,7 +22,9 @@ pub async fn notify_user(
     body: &str,
     data: Value,
 ) {
-    let Ok(mut tx) = db::begin(pool, tenant).await else { return };
+    let Ok(mut tx) = db::begin(pool, tenant).await else {
+        return;
+    };
     let inserted: Result<Uuid, _> = sqlx::query_scalar(
         "insert into notifications (app_id, user_id, run_id, title, body, data)
          values ($1,$2,$3,$4,$5,$6) returning id",
@@ -49,14 +51,13 @@ pub async fn notify_user(
         }
         // Push adapter: APNs/FCM is a v1 delivery detail. The device also receives
         // these over SSE and in the inbox, so the sandbox needs no certificates.
-        let tokens: Vec<String> = sqlx::query_scalar(
-            "select token from devices where app_id = $1 and user_id = $2",
-        )
-        .bind(tenant.app_id)
-        .bind(tenant.user_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        let tokens: Vec<String> =
+            sqlx::query_scalar("select token from devices where app_id = $1 and user_id = $2")
+                .bind(tenant.app_id)
+                .bind(tenant.user_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
         tracing::info!(devices = tokens.len(), title, "push notification queued");
     }
 }

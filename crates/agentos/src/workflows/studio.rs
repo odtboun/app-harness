@@ -85,7 +85,15 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    let images = generate(ctx, "generate", &primary_prompt, negative.clone(), seed, simulate.clone()).await?;
+    let images = generate(
+        ctx,
+        "generate",
+        &primary_prompt,
+        negative.clone(),
+        seed,
+        simulate.clone(),
+    )
+    .await?;
 
     // 3. review — and one honest retry if the reviewer says it is not good enough
     let review = review_step(ctx, "review", &primary_prompt, &images, &model).await?;
@@ -96,7 +104,15 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             json!({ "step": "retry", "percent": 55, "note": "reviewer asked for a second pass" }),
         )
         .await;
-        accepted = generate(ctx, "generate.retry", &primary_prompt, negative, seed + 104_729, simulate.clone()).await?;
+        accepted = generate(
+            ctx,
+            "generate.retry",
+            &primary_prompt,
+            negative,
+            seed + 104_729,
+            simulate.clone(),
+        )
+        .await?;
     }
 
     // 4. human-in-the-loop gate before the irreversible part
@@ -111,8 +127,11 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         .await?;
 
     if decision["decision"].as_str() == Some("rejected") {
-        ctx.emit("run.progress", json!({ "step": "rejected", "percent": 100 }))
-            .await;
+        ctx.emit(
+            "run.progress",
+            json!({ "step": "rejected", "percent": 100 }),
+        )
+        .await;
         return Ok(json!({
             "published": false,
             "reason": "rejected_by_user",
@@ -138,7 +157,11 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
                 ledger(
                     &io,
                     "agent",
-                    if applied_now { "side_effect.applied" } else { "side_effect.replayed" },
+                    if applied_now {
+                        "side_effect.applied"
+                    } else {
+                        "side_effect.replayed"
+                    },
                     "publish",
                     json!({ "idempotency_key": idem, "images": images.len() }),
                 )

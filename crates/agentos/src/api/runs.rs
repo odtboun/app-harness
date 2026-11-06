@@ -41,15 +41,18 @@ pub async fn create(
         )));
     }
     let tenant = Tenant::user(user.app_id, user.user_id);
-    let mut input = if body.input.is_null() { json!({}) } else { body.input.clone() };
+    let mut input = if body.input.is_null() {
+        json!({})
+    } else {
+        body.input.clone()
+    };
     input["client_context"] = body.client_context.clone();
 
     // entitlements: inspect but do not let a client widen them
-    let app_cfg: Option<Value> =
-        sqlx::query_scalar("select config from apps where id = $1")
-            .bind(user.app_id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let app_cfg: Option<Value> = sqlx::query_scalar("select config from apps where id = $1")
+        .bind(user.app_id)
+        .fetch_optional(&state.pool)
+        .await?;
     let app_cfg = app_cfg.unwrap_or_else(|| json!({}));
     enforce_quota(&state, &tenant, &app_cfg).await?;
 
@@ -118,11 +121,7 @@ pub async fn create(
     })))
 }
 
-async fn enforce_quota(
-    state: &AppState,
-    tenant: &Tenant,
-    app_cfg: &Value,
-) -> Result<(), AppError> {
+async fn enforce_quota(state: &AppState, tenant: &Tenant, app_cfg: &Value) -> Result<(), AppError> {
     let monthly_limit = app_cfg
         .pointer("/limits/monthly_credits_micros")
         .and_then(|v| v.as_i64())
@@ -147,7 +146,11 @@ async fn enforce_quota(
                 tenant,
                 None,
                 "quota_exceeded",
-                &format!("quota:day:{}:{}", tenant.app_id, tenant.user_id.unwrap_or_default()),
+                &format!(
+                    "quota:day:{}:{}",
+                    tenant.app_id,
+                    tenant.user_id.unwrap_or_default()
+                ),
                 json!({ "limit": daily_limit, "window": "day" }),
                 "server",
             )
@@ -187,10 +190,7 @@ async fn enforce_quota(
     Ok(())
 }
 
-pub async fn list(
-    State(state): State<AppState>,
-    user: AuthUser,
-) -> Result<Json<Value>, AppError> {
+pub async fn list(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
     let tenant = Tenant::user(user.app_id, user.user_id);
     let mut tx = db::begin(&state.pool, &tenant).await?;
     let rows: Vec<Value> = sqlx::query_scalar(
@@ -370,9 +370,7 @@ fn is_terminal(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "canceled")
 }
 
-async fn fetch_events(
-    st: &StreamState,
-) -> Result<(Vec<(i32, String, Value)>, bool), AppError> {
+async fn fetch_events(st: &StreamState) -> Result<(Vec<(i32, String, Value)>, bool), AppError> {
     let mut tx = db::begin(&st.state.pool, &st.tenant).await?;
     let rows: Vec<(i32, String, Value)> = sqlx::query_as(
         "select seq, type, data from run_events
@@ -444,7 +442,11 @@ pub async fn approve(
          where id = $1",
     )
     .bind(body.approval_id)
-    .bind(if body.decision == "approve" { "approved" } else { "rejected" })
+    .bind(if body.decision == "approve" {
+        "approved"
+    } else {
+        "rejected"
+    })
     .bind(&user.external_id)
     .bind(&body.note)
     .execute(&mut *tx)
@@ -480,7 +482,9 @@ pub async fn approve(
     )
     .await;
 
-    Ok(Json(json!({ "ok": true, "run_id": id, "decision": body.decision })))
+    Ok(Json(
+        json!({ "ok": true, "run_id": id, "decision": body.decision }),
+    ))
 }
 
 pub async fn cancel(

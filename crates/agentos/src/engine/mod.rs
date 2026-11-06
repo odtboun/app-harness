@@ -98,7 +98,12 @@ pub struct EventWriter {
 
 impl EventWriter {
     pub fn new(pool: PgPool, tenant: Tenant, run_id: Uuid, start_seq: i32) -> Self {
-        Self { pool, tenant, run_id, seq: Arc::new(AtomicI32::new(start_seq)) }
+        Self {
+            pool,
+            tenant,
+            run_id,
+            seq: Arc::new(AtomicI32::new(start_seq)),
+        }
     }
 
     pub async fn emit(&self, event_type: &str, data: Value) -> Result<i32, AppError> {
@@ -172,7 +177,8 @@ impl RunCtx {
         self.assert_not_canceled().await?;
         let attempt = self.steps.get(name).map(|s| s.attempt + 1).unwrap_or(1);
         self.mark_step_started(name, attempt).await?;
-        self.emit("step.started", json!({ "step": name, "attempt": attempt })).await;
+        self.emit("step.started", json!({ "step": name, "attempt": attempt }))
+            .await;
 
         let mut io = self.io();
         io.attempt = attempt;
@@ -180,7 +186,11 @@ impl RunCtx {
         match outcome {
             Ok(value) => {
                 self.commit_step(name, &value).await?;
-                self.emit("step.completed", json!({ "step": name, "attempt": attempt })).await;
+                self.emit(
+                    "step.completed",
+                    json!({ "step": name, "attempt": attempt }),
+                )
+                .await;
                 Ok(value)
             }
             Err(err) => {
@@ -403,8 +413,16 @@ impl RunCtx {
     }
 }
 
-fn suspend_now(reason: String, wake_at: Option<chrono::DateTime<chrono::Utc>>, waiting_on: Value) -> AppError {
-    AppError::Other(anyhow::Error::new(Suspend { reason, wake_at, waiting_on }))
+fn suspend_now(
+    reason: String,
+    wake_at: Option<chrono::DateTime<chrono::Utc>>,
+    waiting_on: Value,
+) -> AppError {
+    AppError::Other(anyhow::Error::new(Suspend {
+        reason,
+        wake_at,
+        waiting_on,
+    }))
 }
 
 pub fn is_suspend(err: &AppError) -> Option<&Suspend> {
@@ -440,12 +458,7 @@ pub async fn load_ctx(state: &AppState, run: RunRow) -> Result<RunCtx, AppError>
         llm: state.llm.clone(),
         media: state.media.clone(),
         blobs: state.blobs.clone(),
-        events: EventWriter::new(
-            state.pool.clone(),
-            tenant,
-            run.id,
-            max_seq.unwrap_or(0),
-        ),
+        events: EventWriter::new(state.pool.clone(), tenant, run.id, max_seq.unwrap_or(0)),
         steps: rows.into_iter().map(|r| (r.name.clone(), r)).collect(),
         cost_micros: 0,
         tokens_in: 0,
