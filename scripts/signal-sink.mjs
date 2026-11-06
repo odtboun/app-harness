@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const PORT = Number(process.env.SINK_PORT ?? 8099);
+const HOST = process.env.SINK_HOST ?? "127.0.0.1";
 const OUT = path.join(process.cwd(), ".data", "sink-events.jsonl");
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 
@@ -57,6 +58,6 @@ const server = http.createServer((req, res) => {
   res.end();
 });
 
-server.listen(PORT, "127.0.0.1", () => {
-  console.log(`[sink] conversion destination listening on http://127.0.0.1:${PORT}/events`);
+server.listen(PORT, HOST, () => {
+  console.log(`[sink] conversion destination listening on http://${HOST}:${PORT}/events`);
 });
