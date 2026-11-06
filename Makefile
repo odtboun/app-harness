@@ -1,4 +1,4 @@
-.PHONY: help dev stop seed migrate build e2e doctor clean-reset ios android
+.PHONY: help dev stop seed migrate build e2e doctor clean-reset ios android up down logs keys docker-keys
 
 help:
 	@echo "make dev      boot the whole local sandbox (postgres, s3, api, worker)"
@@ -8,6 +8,12 @@ help:
 	@echo "make doctor   check local wiring"
 	@echo "make seed     re-seed demo apps and rewrite client keys"
 	@echo "make reset    drop demo app data and re-seed"
+	@echo ""
+	@echo "docker path (optional, prod-shaped):"
+	@echo "make up       docker compose up -d --build (api+worker+postgres+floci+sink)"
+	@echo "make down      docker compose down"
+	@echo "make logs      follow api + worker logs"
+	@echo "make keys      point the Expo app at the containerised sandbox"
 
 dev:
 	@bash scripts/dev.sh
@@ -42,3 +48,20 @@ android:
 
 clean-reset:
 	@./target/debug/agentos seed --reset >/dev/null && echo "demo apps reset"
+
+up:
+	@docker compose up -d --build
+	@echo "waiting for api…"
+	@for i in $$(seq 1 60); do curl -sf -o /dev/null http://localhost:8080/v1/health && break; sleep 2; done
+	@curl -s http://localhost:8080/v1/health | python3 -m json.tool
+	@echo "keys: make keys"
+
+down:
+	@docker compose down
+
+logs:
+	@docker compose logs -f api worker
+
+keys docker-keys:
+	@docker compose exec -T api cat /app/.data/demo-apps.json > .data/demo-apps-docker.json
+	@node scripts/write-client-env.mjs .data/demo-apps-docker.json http://localhost:8080

@@ -1,0 +1,7 @@
+target/
+**/node_modules/
+**/.data/
+.git/
+**/.expo/
+packages/sdk/dist/
+*.log

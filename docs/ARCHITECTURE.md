@@ -21,11 +21,15 @@ Local → AWS mapping (nothing in the runtime knows the difference):
 
 | Local | Prod |
 |---|---|
-| Postgres 16 (Homebrew) | RDS Postgres, Multi-AZ |
-| MinIO on `:9000` | S3 + lifecycle rules |
+| Postgres 16 (native or container) | RDS Postgres, Multi-AZ |
+| MinIO `:9000` (native path) | S3 + lifecycle rules |
+| **floci** `:4566` (container path) | AWS itself: S3 today, SQS/Secrets/CloudWatch/KMS-ready |
 | `claim_run()` on Postgres | SQS wakeups + the same claim function (v1) |
 | `.data/` + `.env` | ECS/Fargate task env + Secrets Manager |
 | signal sink on `:8099` | Meta CAPI / Google / customer webhook |
+
+Two ways to run the same code: `make dev` (native, fastest loop) and `make up` (compose: api, worker,
+postgres, floci, sink). The S3 driver is identical because it is just an endpoint + credentials.
 
 ## The durable engine
 
