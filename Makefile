@@ -1,4 +1,4 @@
-.PHONY: help setup dev stop seed migrate build e2e e2e-workbench e2e-docker doctor clean-reset ios android up down logs keys docker-keys
+.PHONY: help setup dev stop seed migrate build test-swift e2e e2e-workbench e2e-docker doctor clean-reset ios android up down logs keys docker-keys
 
 help:
 	@echo "first run:   make setup && make dev"
@@ -48,6 +48,10 @@ seed:
 e2e:
 	@npm --prefix packages/sdk run build
 	@node e2e/acceptance.mjs
+
+test-swift:
+	@cd packages/sdk-swift && swift test
+	@echo "(live: AGENTOS_APP_KEY=pk_… swift test --filter LiveTests)"
 
 e2e-workbench:
 	@node e2e/workbench.mjs
