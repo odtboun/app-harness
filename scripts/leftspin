@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# `leftspin` is the product name; the compiled binary is still `agentos`.
+# This shim keeps the two in sync until the crate is renamed.
+set -euo pipefail
+
+# resolve symlinks so the shim works when linked into ~/.local/bin
+src="${BASH_SOURCE[0]}"
+while [[ -L "$src" ]]; do
+  dir="$(cd "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  [[ "$src" != /* ]] && src="$dir/$src"
+done
+ROOT="$(cd "$(dirname "$src")/.." && pwd)"
+for candidate in "${AGENTOS_BIN:-}" "$ROOT/target/release/agentos" "$ROOT/target/debug/agentos"; do
+  if [[ -n "$candidate" && -x "$candidate" ]]; then
+    exec "$candidate" "$@"
+  fi
+done
+echo "leftspin: no built binary found — run 'make build' first" >&2
+exit 127
