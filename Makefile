@@ -1,4 +1,4 @@
-.PHONY: help setup dev stop seed migrate build test-swift e2e e2e-workbench e2e-docker doctor clean-reset ios android up down logs keys docker-keys
+.PHONY: link-cli help setup dev stop seed migrate build test-swift e2e e2e-workbench e2e-docker doctor clean-reset ios android up down logs keys docker-keys
 
 help:
 	@echo "first run:   make setup && make dev"
@@ -59,6 +59,11 @@ e2e-workbench:
 e2e-docker:
 	@npm --prefix packages/sdk run build
 	@node e2e/docker-smoke.mjs
+
+link-cli:
+	@mkdir -p $$HOME/.local/bin
+	@ln -sf "$(CURDIR)/scripts/leftspin" $$HOME/.local/bin/leftspin
+	@echo "leftspin -> $(CURDIR)/scripts/leftspin (add ~/.local/bin to PATH if needed)"
 
 doctor:
 	@./target/debug/agentos doctor
