@@ -302,6 +302,22 @@ docs/                    MVP_SCOPE · ARCHITECTURE · V1_PLAN · STRATEGY · BUI
 Per-app behaviour (models, prompts, guardrails, quotas, cost routing) lives in the app's `config`
 JSON — patch it via `PATCH /v1/admin/apps/{id}`, not in code.
 
+### Going live on real models
+
+```bash
+# .env
+LLM_PROVIDER=openrouter   OPENROUTER_API_KEY=sk-or-...
+MEDIA_PROVIDER=fal        FAL_KEY=...
+LLM_MODEL=anthropic/claude-3.5-haiku      # any OpenRouter slug that supports streaming
+FAL_MODEL=fal-ai/flux/schnell
+
+agentos doctor --live     # one real call per provider: model, latency, tokens, cost, or the error
+```
+
+`doctor --live` runs the **same adapters the runtime uses**, so a green probe means the key, model slug,
+streaming parser, and fal queue/polling path all work. If a model rejects `response_format`, the adapter
+retries once without it instead of failing the run.
+
 ---
 
 ## The durability drill (60 seconds, by hand)
@@ -351,5 +367,6 @@ single Postgres: M0 proves correctness, not throughput. Full list in
 | [`docs/ARCHITECTURE_STAGES.md`](docs/ARCHITECTURE_STAGES.md) | the three stages (local → pilot → commercial), the workbench/runtime split, and what must be true before each stage |
 | [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | production cloud choice, services, DB/queue/cache/observability, cost tiers, and what I'd change from the current plan |
 | [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary, open decisions |
+| [`docs/IOS_CLIENT.md`](docs/IOS_CLIENT.md) | calling the API from a native Swift/Xcode app (no Swift SDK yet) |
 | [`docs/STRATEGY.md`](docs/STRATEGY.md) | positioning, market, pricing, pitch |
 | [`docs/BUILD_BRIEF.md`](docs/BUILD_BRIEF.md) | original engineering brief (historical) |

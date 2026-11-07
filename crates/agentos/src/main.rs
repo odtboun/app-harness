@@ -23,8 +23,12 @@ enum Command {
     Serve,
     /// Run the durable worker (separate process on purpose: kill it and watch runs resume)
     Worker,
-    /// Check the local sandbox wiring
-    Doctor,
+    /// Check the local sandbox wiring (--live also calls both model providers once)
+    Doctor {
+        /// Make one tiny real call to each configured provider and report latency/errors
+        #[arg(long)]
+        live: bool,
+    },
     /// Run a scripted demo against a running API
     Demo {
         #[arg(long, default_value = "http://localhost:8080")]
@@ -114,7 +118,7 @@ async fn main() -> anyhow::Result<()> {
             agentos::engine::worker::spawn(state).await;
             tokio::signal::ctrl_c().await.ok();
         }
-        Command::Doctor => doctor(&cfg).await?,
+        Command::Doctor { live } => doctor(&cfg, live).await?,
         Command::Demo { api } => demo(&cfg, &api).await?,
         Command::Apps {
             cmd,
@@ -127,7 +131,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn doctor(cfg: &agentos::config::Config) -> anyhow::Result<()> {
+async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()> {
     println!("AgentOS doctor\n");
     let url = std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
     match agentos::db::connect(&url).await {
@@ -189,7 +193,90 @@ async fn doctor(cfg: &agentos::config::Config) -> anyhow::Result<()> {
             .as_deref()
             .unwrap_or("no destination (outbox only)")
     );
+    println!(
+        "  push          {}",
+        if cfg.push.provider == "expo" {
+            format!("expo → {}", cfg.push.expo_url)
+        } else {
+            "log only (inbox)".to_string()
+        }
+    );
+    if live {
+        probe_providers(cfg).await;
+    }
     Ok(())
+}
+
+/// One real call per provider, through the same adapters the runtime uses.
+/// This is the difference between "the code compiles" and "the key works".
+async fn probe_providers(cfg: &agentos::config::Config) {
+    use agentos::providers::llm::{Llm, LlmRequest, Msg};
+    use agentos::providers::media::{Media, MediaRequest};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    println!("\n  live probe (this spends a fraction of a cent)");
+
+    if !cfg.llm_is_live() {
+        println!("  llm           skipped: no OPENROUTER_API_KEY / LLM_PROVIDER != openrouter");
+    } else {
+        let provider = agentos::providers::llm::OpenRouter::new(cfg.clone());
+        let req = LlmRequest {
+            model: cfg.llm.default_model.clone(),
+            messages: vec![Msg::user("Reply with exactly: ok")],
+            temperature: 0.0,
+            max_tokens: 8,
+            json_mode: false,
+            task: "probe".into(),
+        };
+        let started = Instant::now();
+        match provider.complete(req, Arc::new(|_| {})).await {
+            Ok(out) => println!(
+                "  llm           ok  model={} {}ms tokens={}/{} cost={}µ$ text={:?}",
+                out.model,
+                started.elapsed().as_millis(),
+                out.tokens_in,
+                out.tokens_out,
+                out.cost_micros,
+                out.text.trim()
+            ),
+            Err(err) => println!("  llm           FAILED: {err}"),
+        }
+    }
+
+    if !cfg.media_is_live() {
+        println!("  media         skipped: no FAL_KEY / MEDIA_PROVIDER != fal");
+        return;
+    }
+    let provider = agentos::providers::media::Fal::new(cfg.clone());
+    let req = MediaRequest {
+        prompt: "a single red apple on a plain white background".into(),
+        negative_prompt: None,
+        count: 1,
+        width: 512,
+        height: 512,
+        seed: 42,
+        variant: 0,
+    };
+    let started = Instant::now();
+    let progress: agentos::providers::media::ProgressSink = Arc::new(|pct, note| {
+        if pct % 25 == 0 {
+            eprintln!("    media {pct}% {note}");
+        }
+    });
+    match provider.generate(req, progress).await {
+        Ok(images) => {
+            let first = images.first();
+            println!(
+                "  media         ok  model={} {}ms images={} first={} bytes",
+                first.map(|i| i.model.as_str()).unwrap_or("-"),
+                started.elapsed().as_millis(),
+                images.len(),
+                first.map(|i| i.bytes.len()).unwrap_or(0)
+            );
+        }
+        Err(err) => println!("  media         FAILED: {err}"),
+    }
 }
 
 async fn demo(cfg: &agentos::config::Config, api: &str) -> anyhow::Result<()> {
