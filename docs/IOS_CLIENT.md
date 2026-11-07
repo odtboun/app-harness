@@ -1,7 +1,7 @@
 # Using AgentOS from a native iOS (SwiftUI/UIKit) app
 
-The SDK in `packages/sdk` is TypeScript. A native Xcode project talks to the same HTTP API directly —
-there is no Swift SDK yet, so this is the ~120 lines you'd write (or the file to copy from).
+Two paths: **use the Swift package** (`packages/sdk-swift`, recommended) or write the ~120 lines yourself
+(appendix below, same API). The TypeScript SDK in `packages/sdk` is for React Native/Expo and the CLI.
 
 ## Before you start: two things that bite
 
@@ -28,7 +28,24 @@ Loopback is usually exempt already; the LAN case is not. Never ship `NSAllowsArb
 - `POST /v1/session` returns a short-lived JWT bound to `(app, user)`. Keep it in memory, not in
   `UserDefaults`; mint a new one on launch.
 
-## The client
+## Add the package
+
+```swift
+// Xcode → File → Add Package Dependencies… → Add Local…
+../mobile-agent-backend/packages/sdk-swift
+```
+
+```swift
+import AgentOS
+
+let client = AgentOS(baseURL: URL(string: "http://localhost:8080")!, appKey: publishableKey)
+try await client.signIn(externalUserId: "device-user-1")
+for try await event in try await client.chat("hello") { print(event.delta ?? "") }
+```
+
+Everything below is the no-dependency version, kept for reference.
+
+## The client (appendix)
 
 ```swift
 import Foundation

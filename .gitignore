@@ -1,6 +1,8 @@
 # build output
 /target
 node_modules/
+.build/
+.swiftpm/
 packages/sdk/dist/
 apps/demo-mobile/.expo/
 apps/demo-mobile/dist/

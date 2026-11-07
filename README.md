@@ -220,6 +220,18 @@ const { run, sideEffects } = await session.getRun(runId);  // sideEffects.length
 Full surface: `session`, `createRun`, `streamRun`, `getRun`, `listRuns`, `approve`, `cancel`, `memory`,
 `remember`, `forget`, `ledger`, `usage`, `emitEvent`, `notifications`, `registerDevice`.
 
+**Swift (native iOS/macOS)** — `packages/sdk-swift` is a zero-dependency SwiftPM package with the same
+surface (`signIn`, `createRun`, `streamRun` with resumable SSE, `approve`, `memory`, `usage`, `ledger`).
+Tested with `swift test` (6 unit) and against a live sandbox (`--filter LiveTests`, 2 integration).
+
+```swift
+let client = AgentOS(baseURL: url, appKey: publishableKey)
+try await client.signIn(externalUserId: "device-user-1")
+for try await event in try await client.chat("plan my week") {
+    if let delta = event.delta { print(delta, terminator: "") }
+}
+```
+
 ---
 
 ## Writing a workflow
@@ -274,6 +286,7 @@ crates/agentos/          Rust crate: API + worker binaries, engine, workflows, p
   src/providers/         LLM (OpenRouter/mock) · media (fal/mock) · PNG encoder
   migrations/            schema, roles + RLS policies, dispatcher functions
 packages/sdk/            @agentos/sdk (TypeScript)
+packages/sdk-swift/      AgentOS Swift Package (iOS/macOS)
 apps/demo-mobile/        Expo app (iOS + Android + web)
 e2e/                     acceptance suite + container smoke test
 scripts/                 dev/stop/worker helpers, signal sink, client env writer
@@ -367,6 +380,6 @@ single Postgres: M0 proves correctness, not throughput. Full list in
 | [`docs/ARCHITECTURE_STAGES.md`](docs/ARCHITECTURE_STAGES.md) | the three stages (local → pilot → commercial), the workbench/runtime split, and what must be true before each stage |
 | [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | production cloud choice, services, DB/queue/cache/observability, cost tiers, and what I'd change from the current plan |
 | [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary, open decisions |
-| [`docs/IOS_CLIENT.md`](docs/IOS_CLIENT.md) | calling the API from a native Swift/Xcode app (no Swift SDK yet) |
+| [`docs/IOS_CLIENT.md`](docs/IOS_CLIENT.md) | adding the Swift package to an Xcode app (ATS, base URL, key model) |
 | [`docs/STRATEGY.md`](docs/STRATEGY.md) | positioning, market, pricing, pitch |
 | [`docs/BUILD_BRIEF.md`](docs/BUILD_BRIEF.md) | original engineering brief (historical) |
