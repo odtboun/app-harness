@@ -97,7 +97,7 @@ impl Llm for OpenRouter {
             body["response_format"] = json!({ "type": "json_object" });
         }
 
-        let resp = self
+        let mut resp = self
             .client
             .post(format!("{}/chat/completions", self.cfg.llm.base_url))
             .bearer_auth(&self.cfg.llm.api_key)
@@ -106,6 +106,27 @@ impl Llm for OpenRouter {
             .json(&body)
             .send()
             .await?;
+
+        // Not every model accepts `response_format`. Rather than fail a run over it,
+        // retry once without it and let the prompt carry the JSON instruction.
+        if !resp.status().is_success() && req.json_mode && resp.status().as_u16() == 400 {
+            let text = resp.text().await.unwrap_or_default();
+            if text.contains("response_format") || text.to_lowercase().contains("json") {
+                tracing::warn!(model = %req.model, "provider rejected response_format; retrying without it");
+                body.as_object_mut().map(|o| o.remove("response_format"));
+                resp = self
+                    .client
+                    .post(format!("{}/chat/completions", self.cfg.llm.base_url))
+                    .bearer_auth(&self.cfg.llm.api_key)
+                    .header("HTTP-Referer", "https://agentos.dev")
+                    .header("X-Title", "AgentOS Runtime")
+                    .json(&body)
+                    .send()
+                    .await?;
+            } else {
+                anyhow::bail!("openrouter 400: {text}");
+            }
+        }
 
         if !resp.status().is_success() {
             let status = resp.status();
