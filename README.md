@@ -379,6 +379,8 @@ single Postgres: M0 proves correctness, not throughput. Full list in
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | engine semantics, isolation model, DDIA properties, failure modes |
 | [`docs/ARCHITECTURE_STAGES.md`](docs/ARCHITECTURE_STAGES.md) | the three stages (local → pilot → commercial), the workbench/runtime split, and what must be true before each stage |
 | [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | production cloud choice, services, DB/queue/cache/observability, cost tiers, and what I'd change from the current plan |
+| [`docs/OFFERING.md`](docs/OFFERING.md) | the complete offering, 79 items in 9 groups |
+| [`docs/OFFERING_STAGES.md`](docs/OFFERING_STAGES.md) | every offering item → stage, with reason, plus the 7 cheap stage-0 additions |
 | [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary, open decisions |
 | [`docs/IOS_CLIENT.md`](docs/IOS_CLIENT.md) | adding the Swift package to an Xcode app (ATS, base URL, key model) |
 | [`docs/STRATEGY.md`](docs/STRATEGY.md) | positioning, market, pricing, pitch |
