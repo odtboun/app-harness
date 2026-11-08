@@ -16,7 +16,7 @@ ad accounts actually need.
 ```bash
 make setup    # node deps + SDK build + cargo build
 make dev      # postgres, minio(S3), migrations, 2 demo apps, API, worker, signal sink
-make e2e      # 39 acceptance checks, incl. killing the worker mid-job
+make e2e      # 71 checks (39 runtime + 16 workbench + 16 stage-0), incl. killing the worker mid-job
 make ios      # demo app in the iOS simulator     (android: make android)
 ```
 
@@ -118,7 +118,7 @@ Sign in with two different user ids to see the isolation proof — the second us
 ## Prove it
 
 ```bash
-make e2e            # runtime: 39 checks, ~2.5 min
+make e2e            # 71 checks: runtime, workbench, stage-0 additions (~4 min)
 make e2e-workbench  # control plane: 16 checks (apps, keys, audit, rotation, CLI)
 make e2e-docker     # container path: 9 checks, includes killing the worker *container*
 ```
@@ -155,12 +155,31 @@ agentos apps config --app <id> --secret-key sk_… --json '{"limits":{"runs_per_
 agentos apps overview --app <id> --secret-key sk_…
 agentos apps rotate --app <id> --secret-key sk_…    # revokes every live session token
 agentos runs   --app <id> --secret-key sk_… --status waiting
+agentos runs   tail <run-id> --app <id> --secret-key sk_…      # live journal in a terminal
+agentos runs   replay <run-id> --app <id> --secret-key sk_…    # re-drive it from the journal
 agentos ledger --app <id> --secret-key sk_… --verify
 ```
 
 `apps list` (bootstrap key) is the operator landing page; everything else is scoped to one app's secret
 key. Every mutation — app creation, config change, key rotation — lands in the app's hash-chained audit
 ledger with `actor=admin`, so the audit trail covers the control plane too, not just runs.
+
+## Scheduling, webhooks, replay, cache
+
+```bash
+# start later (the run exists now, the worker skips it until it is due)
+curl -X POST $API/v1/runs -H "Authorization: Bearer $TOKEN" -d '{"workflow":"chat","input":{"message":"summarise"},"schedule_at":"2026-11-09T07:00:00Z"}'
+
+# recurring: cron or a fixed interval, per user
+curl -X POST $API/v1/schedules -H "Authorization: Bearer $TOKEN" -d '{"workflow":"subscription_audit","cron":"0 7 * * *"}'
+
+# a webhook when a run finishes (per app, HMAC-signed over the raw body)
+agentos apps config --app <id> --secret-key sk_… --json '{"webhooks":{"run_completed":{"url":"https://acme.dev/hook","secret":"whsec_…"}}}'
+```
+
+Every run records the `config_version` and a `config_snapshot` it ran under, so a config edit never
+rewrites history. Identical prompts are served from the exact cache (`cache.hit` in the journal, zero
+cost) — per user by default, `{"cache":{"scope":"app"}}` to share within an app.
 
 ## API
 
@@ -381,6 +400,7 @@ single Postgres: M0 proves correctness, not throughput. Full list in
 | [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | production cloud choice, services, DB/queue/cache/observability, cost tiers, and what I'd change from the current plan |
 | [`docs/OFFERING.md`](docs/OFFERING.md) | the complete offering, 79 items in 9 groups |
 | [`docs/OFFERING_STAGES.md`](docs/OFFERING_STAGES.md) | every offering item → stage, with reason, plus the 7 cheap stage-0 additions |
+| [`docs/OSS_BOUNDARY.md`](docs/OSS_BOUNDARY.md) | what is Apache-2.0, what is BUSL-1.1, and why (proposed) |
 | [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary, open decisions |
 | [`docs/IOS_CLIENT.md`](docs/IOS_CLIENT.md) | adding the Swift package to an Xcode app (ATS, base URL, key model) |
 | [`docs/STRATEGY.md`](docs/STRATEGY.md) | positioning, market, pricing, pitch |

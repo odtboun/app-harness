@@ -229,12 +229,22 @@ impl RunCtx {
         let value = serde_json::to_value(value)
             .map_err(|e| AppError::Other(anyhow::anyhow!("serialize step {name}: {e}")))?;
         let mut tx = db::begin(&self.pool, &self.tenant).await?;
+        // upsert, not update: an approval decision commits a step that was never
+        // `mark_step_started` (the run was suspended, not executing). A blind UPDATE
+        // silently recorded nothing, which left the journal without the approval and
+        // made a replay re-ask for it.
         sqlx::query(
-            "update run_steps set status='completed', result=$3, finished_at=now()
-             where run_id=$1 and name=$2",
+            "insert into run_steps (run_id, app_id, user_id, name, seq, status, attempt,
+                                    result, started_at, finished_at)
+             values ($1,$2,$3,$4,$5,'completed',1,$6, now(), now())
+             on conflict (run_id, name) do update
+               set status='completed', result=excluded.result, finished_at=now()",
         )
         .bind(self.run.id)
+        .bind(self.tenant.app_id)
+        .bind(self.run.user_id)
         .bind(name)
+        .bind(self.steps.len() as i32 + 1)
         .bind(&value)
         .execute(&mut *tx)
         .await?;

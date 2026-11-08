@@ -228,13 +228,17 @@ export class Session {
   async createRun(
     workflow: "chat" | "studio_job" | "subscription_audit",
     input: Json,
-    options: { idempotencyKey?: string; clientContext?: Json } = {}
+    options: { idempotencyKey?: string; clientContext?: Json; scheduleAt?: string | Date } = {}
   ): Promise<{ runId: string; status: RunStatus; streamUrl: string }> {
     return this.call("POST", "/v1/runs", {
       workflow,
       input,
       idempotency_key: options.idempotencyKey,
       client_context: options.clientContext ?? {},
+      schedule_at:
+        options.scheduleAt instanceof Date
+          ? options.scheduleAt.toISOString()
+          : options.scheduleAt,
     });
   }
 
@@ -271,6 +275,32 @@ export class Session {
 
   async cancel(runId: string) {
     return this.call("POST", `/v1/runs/${runId}/cancel`);
+  }
+
+  // ── schedules ────────────────────────────────────────────────────────────
+  /** Recurring work as a first-class object: cron or a fixed interval. */
+  async scheduleRun(
+    workflow: "chat" | "studio_job" | "subscription_audit",
+    input: Json,
+    trigger: { cron?: string; everySeconds?: number; startAt?: string | Date }
+  ) {
+    return this.call("POST", "/v1/schedules", {
+      workflow,
+      input,
+      cron: trigger.cron,
+      every_seconds: trigger.everySeconds,
+      start_at:
+        trigger.startAt instanceof Date ? trigger.startAt.toISOString() : trigger.startAt,
+    });
+  }
+
+  async listSchedules(): Promise<Json[]> {
+    const res = await this.call("GET", "/v1/schedules");
+    return res.schedules ?? [];
+  }
+
+  async deleteSchedule(scheduleId: string) {
+    return this.call("DELETE", `/v1/schedules/${scheduleId}`);
   }
 
   /**

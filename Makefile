@@ -48,6 +48,8 @@ seed:
 e2e:
 	@npm --prefix packages/sdk run build
 	@node e2e/acceptance.mjs
+	@node e2e/workbench.mjs
+	@node e2e/stage0.mjs
 
 test-swift:
 	@cd packages/sdk-swift && swift test
@@ -55,6 +57,9 @@ test-swift:
 
 e2e-workbench:
 	@node e2e/workbench.mjs
+
+e2e-stage0:
+	@node e2e/stage0.mjs
 
 e2e-docker:
 	@npm --prefix packages/sdk run build

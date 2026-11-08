@@ -102,7 +102,7 @@ pub async fn get_app(
     let app: Option<Value> = sqlx::query_scalar(
         "select jsonb_build_object('id', id, 'name', name, 'slug', slug,
             'publishable_key', publishable_key, 'secret_key_prefix', secret_key_prefix,
-            'config', config, 'created_at', created_at)
+            'config', config, 'config_version', config_version, 'created_at', created_at)
          from apps where id = $1",
     )
     .bind(id)
@@ -141,11 +141,14 @@ pub async fn patch_app(
             .await?;
     }
     if let Some(config) = body.config {
-        sqlx::query("update apps set config = config || $2 where id = $1")
-            .bind(id)
-            .bind(&config)
-            .execute(&state.pool)
-            .await?;
+        // every patch bumps the version, and runs record the version they ran under
+        sqlx::query(
+            "update apps set config = config || $2, config_version = config_version + 1 where id = $1",
+        )
+        .bind(id)
+        .bind(&config)
+        .execute(&state.pool)
+        .await?;
     }
     if !touched.is_empty() {
         db::ledger_append(
@@ -377,4 +380,165 @@ pub async fn signals(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({ "events": rows })))
+}
+
+/// (user, workflow, input, config snapshot, config version)
+type RunSource = (Uuid, String, Value, Option<Value>, Option<i32>);
+
+#[derive(Deserialize)]
+pub struct ReplayRun {
+    /// Reuse the recorded step results (default) instead of re-running the workflow.
+    #[serde(default = "default_true")]
+    pub use_journal: bool,
+    #[serde(default)]
+    pub input: Option<Value>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Replay a run: same workflow, same input, same config snapshot. With
+/// `use_journal` (default) every completed step's recorded result is copied into the
+/// new run, so the workflow resumes *after* the last committed step and the model is
+/// never called again — the cheapest possible way to re-drive a failed production run.
+pub async fn replay_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((app_id, run_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<ReplayRun>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, app_id, &headers).await?;
+    let tenant = Tenant::app(app_id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let src: Option<RunSource> = sqlx::query_as(
+        "select user_id, workflow, input, config_snapshot, config_version
+         from runs where id = $1 and app_id = $2",
+    )
+    .bind(run_id)
+    .bind(app_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((user_id, workflow, input, snapshot, cfg_version)) = src else {
+        tx.commit().await?;
+        return Err(AppError::NotFound("run not found".into()));
+    };
+    let input = body.input.unwrap_or(input);
+    let new_id: Uuid = sqlx::query_scalar(
+        "insert into runs (app_id, user_id, workflow, input, config_version,
+                           config_snapshot, replayed_from)
+         values ($1,$2,$3,$4,$5,$6,$7) returning id",
+    )
+    .bind(app_id)
+    .bind(user_id)
+    .bind(&workflow)
+    .bind(&input)
+    .bind(cfg_version)
+    .bind(&snapshot)
+    .bind(run_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let copied = if body.use_journal {
+        let steps = sqlx::query(
+            "insert into run_steps (run_id, app_id, user_id, name, seq, status, attempt,
+                                    result, started_at, finished_at)
+             select $1, app_id, user_id, name, seq, 'completed', attempt,
+                    result, started_at, finished_at
+               from run_steps
+              where run_id = $2 and status = 'completed' and result is not null
+             on conflict (run_id, name) do nothing",
+        )
+        .bind(new_id)
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        // an approval gate is state, not a step: carry the decision across so the
+        // replayed run does not stop to ask the same human again
+        let _ = sqlx::query(
+            "insert into approvals (run_id, app_id, user_id, step, status, payload,
+                                    created_at, decided_at, decided_by, note)
+             select $1, app_id, user_id, step, status, payload,
+                    created_at, decided_at, decided_by, note
+               from approvals where run_id = $2 and status in ('approved','rejected')",
+        )
+        .bind(new_id)
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await;
+        steps
+    } else {
+        0
+    };
+    tx.commit().await?;
+
+    db::ledger_append(
+        &state.pool,
+        &tenant,
+        Some(new_id),
+        "admin",
+        "run.replayed",
+        "run",
+        json!({ "source_run_id": run_id, "steps_reused": copied }),
+    )
+    .await
+    .ok();
+    db::emit_event(
+        &state.pool,
+        &Tenant::user(app_id, user_id),
+        new_id,
+        "run.replayed",
+        json!({ "source_run_id": run_id, "steps_reused": copied, "use_journal": body.use_journal }),
+    )
+    .await
+    .ok();
+
+    Ok(Json(json!({
+        "run_id": new_id,
+        "source_run_id": run_id,
+        "workflow": workflow,
+        "steps_reused": copied,
+        "stream_url": format!("{}/v1/runs/{}/events", state.cfg.public_base_url, new_id),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminEventsQuery {
+    #[serde(default)]
+    pub after: Option<i32>,
+}
+
+/// Non-streaming journal read for `leftspin runs tail` (a terminal has no SSE client).
+pub async fn run_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((app_id, run_id)): Path<(Uuid, Uuid)>,
+    axum::extract::Query(q): axum::extract::Query<AdminEventsQuery>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, app_id, &headers).await?;
+    let tenant = Tenant::app(app_id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let status: Option<String> =
+        sqlx::query_scalar("select status from runs where id = $1 and app_id = $2")
+            .bind(run_id)
+            .bind(app_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(status) = status else {
+        tx.commit().await?;
+        return Err(AppError::NotFound("run not found".into()));
+    };
+    let events: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object('seq', seq, 'type', type, 'data', data, 'at', created_at)
+         from run_events where run_id = $1 and seq > $2 order by seq limit 500",
+    )
+    .bind(run_id)
+    .bind(q.after.unwrap_or(0))
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({ "run_id": run_id, "status": status, "events": events }),
+    ))
 }

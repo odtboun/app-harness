@@ -95,13 +95,41 @@ pub enum AppsCmd {
 #[derive(clap::Args)]
 pub struct RunsArgs {
     #[arg(long, env = "AGENTOS_APP")]
-    pub app: String,
+    pub app: Option<String>,
     #[arg(long, env = "AGENTOS_SECRET_KEY")]
-    pub secret_key: String,
+    pub secret_key: Option<String>,
     #[arg(long)]
     pub status: Option<String>,
     #[arg(long, default_value_t = 30)]
     pub limit: i64,
+}
+
+#[derive(Subcommand)]
+pub enum RunsCmd {
+    /// Follow one run's journal in a terminal (polls the control API)
+    Tail {
+        run_id: String,
+        #[arg(long, env = "AGENTOS_APP")]
+        app: Option<String>,
+        #[arg(long, env = "AGENTOS_SECRET_KEY")]
+        secret_key: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        after: i32,
+    },
+    /// Re-execute a run: journal-replay by default, `--fresh` to run the workflow again
+    Replay {
+        run_id: String,
+        #[arg(long, env = "AGENTOS_APP")]
+        app: Option<String>,
+        #[arg(long, env = "AGENTOS_SECRET_KEY")]
+        secret_key: Option<String>,
+        /// ignore the journal and re-run every step
+        #[arg(long)]
+        fresh: bool,
+        /// don't follow the new run after creating it
+        #[arg(long)]
+        no_tail: bool,
+    },
 }
 
 #[derive(clap::Args)]
@@ -200,18 +228,119 @@ pub async fn apps(cmd: AppsCmd, api: &str, admin_key: &str) -> anyhow::Result<()
     Ok(())
 }
 
-pub async fn runs(args: RunsArgs, api: &str) -> anyhow::Result<()> {
+pub async fn runs(args: RunsArgs, cmd: Option<RunsCmd>, api: &str) -> anyhow::Result<()> {
     let base = api_base(api);
-    let mut url = format!(
-        "{base}/v1/admin/apps/{}/runs?limit={}",
-        args.app, args.limit
-    );
-    if let Some(status) = args.status {
-        url.push_str(&format!("&status={status}"));
+    match cmd {
+        None => {
+            let app = args
+                .app
+                .ok_or_else(|| anyhow::anyhow!("--app is required (or AGENTOS_APP)"))?;
+            let secret = args.secret_key.ok_or_else(|| {
+                anyhow::anyhow!("--secret-key is required (or AGENTOS_SECRET_KEY)")
+            })?;
+            let mut url = format!("{base}/v1/admin/apps/{app}/runs?limit={}", args.limit);
+            if let Some(status) = args.status {
+                url.push_str(&format!("&status={status}"));
+            }
+            let out = call("GET", &url, ("x-secret-key", &secret), None).await?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Some(RunsCmd::Tail {
+            run_id,
+            app,
+            secret_key,
+            after,
+        }) => {
+            let app = app.ok_or_else(|| anyhow::anyhow!("--app is required (or AGENTOS_APP)"))?;
+            let secret = secret_key.ok_or_else(|| {
+                anyhow::anyhow!("--secret-key is required (or AGENTOS_SECRET_KEY)")
+            })?;
+            tail(&base, &app, &secret, &run_id, after).await?;
+        }
+        Some(RunsCmd::Replay {
+            run_id,
+            app,
+            secret_key,
+            fresh,
+            no_tail,
+        }) => {
+            let app = app.ok_or_else(|| anyhow::anyhow!("--app is required (or AGENTOS_APP)"))?;
+            let secret = secret_key.ok_or_else(|| {
+                anyhow::anyhow!("--secret-key is required (or AGENTOS_SECRET_KEY)")
+            })?;
+            let out = call(
+                "POST",
+                &format!("{base}/v1/admin/apps/{app}/runs/{run_id}/replay"),
+                ("x-secret-key", &secret),
+                Some(json!({ "use_journal": !fresh })),
+            )
+            .await?;
+            let new_id = out
+                .get("run_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("no run_id in replay response"))?
+                .to_string();
+            let reused = out
+                .get("steps_reused")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            println!(
+                "replayed {} -> {} ({} steps reused from the journal)",
+                run_id, new_id, reused
+            );
+            if !no_tail {
+                tail(&base, &app, &secret, &new_id, 0).await?;
+            }
+        }
     }
-    let out = call("GET", &url, ("x-secret-key", &args.secret_key), None).await?;
-    println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
+}
+
+/// Poll the control API instead of speaking SSE: works anywhere a terminal does.
+async fn tail(
+    base: &str,
+    app: &str,
+    secret: &str,
+    run_id: &str,
+    mut after: i32,
+) -> anyhow::Result<()> {
+    let mut idle = 0u32;
+    loop {
+        let url = format!("{base}/v1/admin/apps/{app}/runs/{run_id}/events?after={after}");
+        let out = call("GET", &url, ("x-secret-key", secret), None).await?;
+        let events = out
+            .get("events")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for event in &events {
+            let seq = event.get("seq").and_then(|v| v.as_i64()).unwrap_or(0);
+            let kind = event.get("type").and_then(|v| v.as_str()).unwrap_or("?");
+            let data = event.get("data").cloned().unwrap_or(json!({}));
+            let data = data.to_string();
+            let data = if data.len() > 160 {
+                format!("{}…", &data[..157])
+            } else {
+                data
+            };
+            println!("{seq:>6}  {kind:<20} {data}");
+            after = seq as i32;
+        }
+        let status = out.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if matches!(status, "completed" | "failed" | "canceled") {
+            println!("— {status}");
+            return Ok(());
+        }
+        if events.is_empty() {
+            idle += 1;
+            if idle > 900 {
+                bail!("gave up after 15 minutes with no new events (status: {status})");
+            }
+        } else {
+            idle = 0;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
 }
 
 pub async fn ledger(args: LedgerArgs, api: &str) -> anyhow::Result<()> {

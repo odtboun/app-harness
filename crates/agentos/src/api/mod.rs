@@ -14,6 +14,7 @@ pub mod ledger;
 pub mod memory;
 pub mod notifications;
 pub mod runs;
+pub mod schedules;
 pub mod session;
 pub mod usage;
 
@@ -33,6 +34,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/runs/{id}/events", get(runs::events))
         .route("/v1/runs/{id}/approve", post(runs::approve))
         .route("/v1/runs/{id}/cancel", post(runs::cancel))
+        .route(
+            "/v1/schedules",
+            get(schedules::list).post(schedules::create),
+        )
+        .route(
+            "/v1/schedules/{id}",
+            axum::routing::delete(schedules::remove),
+        )
         .route("/v1/artifacts/{id}", get(artifacts::get_one))
         .route("/v1/memory", get(memory::list).post(memory::upsert))
         .route("/v1/memory/{key}", axum::routing::delete(memory::remove))
@@ -55,6 +64,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/admin/apps/{id}/signals", get(admin::signals))
         .route("/v1/admin/apps/{id}/runs", get(admin::runs))
         .route("/v1/admin/apps/{id}/ledger", get(admin::ledger))
+        .route(
+            "/v1/admin/apps/{id}/runs/{run_id}/replay",
+            post(admin::replay_run),
+        )
+        .route(
+            "/v1/admin/apps/{id}/runs/{run_id}/events",
+            get(admin::run_events),
+        )
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state)

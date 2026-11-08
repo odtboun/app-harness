@@ -113,6 +113,7 @@ pub async fn on_run_completed(
     let app_slug = slug.unwrap_or_else(|| "unknown".into());
 
     let base = json!({
+        "run_id": run_id,
         "workflow": workflow,
         "app": app_slug,
         "published": output.get("published").cloned().unwrap_or(json!(null)),
@@ -154,13 +155,59 @@ pub async fn on_run_completed(
     }
 }
 
-/// Outbox delivery loop: drains `conversion_events` to the configured destination.
+/// Where an event should be delivered for this app: `config.webhooks.run_completed`
+/// (string or `{url, secret}`) wins over the platform-wide `RUN_WEBHOOK_URL`.
+async fn destination(state: &AppState, app_id: Uuid) -> Option<(String, Option<String>)> {
+    let cfg: Option<Value> = sqlx::query_scalar("select config from apps where id = $1")
+        .bind(app_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    if let Some(cfg) = cfg {
+        if let Some(hook) = cfg.pointer("/webhooks/run_completed") {
+            if let Some(url) = hook.as_str() {
+                if !url.is_empty() {
+                    return Some((url.to_string(), None));
+                }
+            }
+            if let Some(url) = hook.get("url").and_then(|v| v.as_str()) {
+                let secret = hook
+                    .get("secret")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                return Some((url.to_string(), secret));
+            }
+        }
+    }
+    // fallback chain: per-app hook -> RUN_WEBHOOK_URL -> legacy SIGNAL_WEBHOOK_URL
+    state
+        .cfg
+        .run_webhook
+        .clone()
+        .or_else(|| state.cfg.signal_webhook.clone())
+        .map(|url| (url, None))
+}
+
+fn sign(secret: &str, body: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac key");
+    mac.update(body);
+    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+/// Outbox delivery loop: drains `conversion_events` to each app's destination.
+///
+/// Every app may point somewhere different, so the loop never assumes a single
+/// global webhook. Rows with no destination stay queued; nothing is dropped.
 pub async fn delivery_loop(state: AppState) {
-    let Some(webhook) = state.cfg.signal_webhook.clone() else {
-        tracing::info!("no SIGNAL_WEBHOOK_URL set — conversion events stay queued in the outbox");
-        return;
-    };
     let client = reqwest::Client::new();
+    if state.cfg.signal_webhook.is_none() && state.cfg.run_webhook.is_none() {
+        tracing::info!(
+            "no global webhook — conversion events stay queued until an app configures one"
+        );
+    }
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         let rows: Vec<(Uuid, Uuid, Uuid, String, String, Value, i32)> = match sqlx::query_as(
@@ -178,6 +225,22 @@ pub async fn delivery_loop(state: AppState) {
         };
 
         for (id, app_id, user_id, name, dedup_key, payload, attempts) in rows {
+            let Some((webhook, secret)) = destination(&state, app_id).await else {
+                // no destination yet: leave the row pending instead of burning retries
+                let tenant = Tenant::app(app_id);
+                if let Ok(mut tx) = db::begin(&state.pool, &tenant).await {
+                    let _ = sqlx::query(
+                        "update conversion_events set status='pending', next_attempt_at = now() + interval '5 seconds'
+                         where id=$1",
+                    )
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await;
+                    let _ = tx.commit().await;
+                }
+                continue;
+            };
+
             let external: Option<String> = {
                 let tenant = Tenant::app(app_id);
                 match db::begin(&state.pool, &tenant).await {
@@ -194,7 +257,17 @@ pub async fn delivery_loop(state: AppState) {
                     Err(_) => None,
                 }
             };
+            let run_id = payload.get("run_id").cloned().unwrap_or(json!(null));
+            // The top-level fields are our contract; `pixel_id`/`events` stays for
+            // ad-platform shaped consumers and for the existing sink assertions.
             let body = json!({
+                "event": name,
+                "id": dedup_key,
+                "event_id": dedup_key,
+                "run_id": run_id,
+                "app_id": app_id,
+                "occurred_at": Utc::now().timestamp(),
+                "data": payload,
                 "pixel_id": app_id,
                 "events": [{
                     "event_name": name,
@@ -207,17 +280,21 @@ pub async fn delivery_loop(state: AppState) {
                     "custom_data": payload,
                 }]
             });
-            let tenant = Tenant::app(app_id);
-            let result = client
+            let raw = body.to_string();
+            let mut req = client
                 .post(&webhook)
                 .header("x-agentos-event-id", &dedup_key)
-                .json(&body)
-                .send()
-                .await;
+                .header("content-type", "application/json")
+                .body(raw.clone());
+            if let Some(secret) = &secret {
+                req = req.header("x-leftspin-signature", sign(secret, raw.as_bytes()));
+            }
+            let result = req.send().await;
             let ok = result
                 .as_ref()
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
+            let tenant = Tenant::app(app_id);
             let mut tx = match db::begin(&state.pool, &tenant).await {
                 Ok(tx) => tx,
                 Err(_) => continue,
@@ -249,7 +326,7 @@ pub async fn delivery_loop(state: AppState) {
                 .await;
             }
             let _ = tx.commit().await;
-            tracing::info!(event = %name, delivered = ok, "conversion event delivery");
+            tracing::info!(event = %name, delivered = ok, %webhook, "conversion event delivery");
         }
     }
 }
