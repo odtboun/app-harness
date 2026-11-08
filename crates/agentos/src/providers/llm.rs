@@ -52,6 +52,9 @@ pub struct LlmOutput {
     pub cost_micros: i64,
     pub model: String,
     pub provider: String,
+    /// True when the answer came from the exact-response cache (cost is zero).
+    #[serde(default)]
+    pub cached: bool,
 }
 
 pub type DeltaSink = Arc<dyn Fn(&str) + Send + Sync>;
@@ -184,6 +187,7 @@ impl Llm for OpenRouter {
             cost_micros: cost,
             model: req.model,
             provider: "openrouter".into(),
+            cached: false,
         })
     }
 
@@ -319,6 +323,7 @@ impl Llm for MockLlm {
             tokens_out,
             model: req.model,
             provider: "mock".into(),
+            cached: false,
         })
     }
 

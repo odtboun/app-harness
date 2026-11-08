@@ -27,6 +27,10 @@ pub struct CreateRun {
     pub idempotency_key: Option<String>,
     #[serde(default)]
     pub client_context: Value,
+    /// Do not start before this instant. The row is created now (so the client has a
+    /// run id) and the claim query skips it until it is due.
+    #[serde(default)]
+    pub schedule_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub async fn create(
@@ -49,17 +53,22 @@ pub async fn create(
     input["client_context"] = body.client_context.clone();
 
     // entitlements: inspect but do not let a client widen them
-    let app_cfg: Option<Value> = sqlx::query_scalar("select config from apps where id = $1")
-        .bind(user.app_id)
-        .fetch_optional(&state.pool)
-        .await?;
-    let app_cfg = app_cfg.unwrap_or_else(|| json!({}));
+    let app_row: Option<(Value, i32)> =
+        sqlx::query_as("select config, config_version from apps where id = $1")
+            .bind(user.app_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let (app_cfg, config_version) = app_row.unwrap_or_else(|| (json!({}), 1));
     enforce_quota(&state, &tenant, &app_cfg).await?;
 
+    // The run keeps the version and a snapshot of the config that produced it, so
+    // "which prompt/model/guardrails ran this" is answerable after the config changes.
+    let scheduled_for = body.schedule_at;
     let mut tx = db::begin(&state.pool, &tenant).await?;
     let inserted: Option<(Uuid, String)> = sqlx::query_as(
-        "insert into runs (app_id, user_id, workflow, input, idempotency_key)
-         values ($1,$2,$3,$4,$5)
+        "insert into runs (app_id, user_id, workflow, input, idempotency_key,
+                           wake_at, config_version, config_snapshot)
+         values ($1,$2,$3,$4,$5,$6,$7,$8)
          on conflict (app_id, user_id, idempotency_key) where idempotency_key is not null
          do nothing
          returning id, status",
@@ -69,6 +78,9 @@ pub async fn create(
     .bind(&body.workflow)
     .bind(&input)
     .bind(&body.idempotency_key)
+    .bind(scheduled_for)
+    .bind(config_version)
+    .bind(&app_cfg)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -104,12 +116,19 @@ pub async fn create(
     .await
     .ok();
 
+    let future = scheduled_for
+        .map(|when| when > chrono::Utc::now())
+        .unwrap_or(false);
     let _ = db::emit_event(
         &state.pool,
         &tenant,
         run_id,
-        "run.queued",
-        json!({ "workflow": body.workflow }),
+        if future {
+            "run.scheduled"
+        } else {
+            "run.queued"
+        },
+        json!({ "workflow": body.workflow, "scheduled_for": scheduled_for }),
     )
     .await;
 
@@ -117,6 +136,8 @@ pub async fn create(
         "run_id": run_id,
         "status": status,
         "workflow": body.workflow,
+        "config_version": config_version,
+        "scheduled_for": scheduled_for,
         "stream_url": format!("{}/v1/runs/{}/events", state.cfg.public_base_url, run_id),
     })))
 }

@@ -43,10 +43,12 @@ enum Command {
         #[arg(long, env = "ADMIN_KEY", default_value = "")]
         admin_key: String,
     },
-    /// Workbench: app-wide run list (every user)
+    /// Workbench: run list, live journal tail, and journal replay
     Runs {
         #[command(flatten)]
         args: agentos::workbench::RunsArgs,
+        #[command(subcommand)]
+        cmd: Option<agentos::workbench::RunsCmd>,
         #[arg(long, env = "AGENTOS_API", default_value = "http://localhost:8080")]
         api: String,
     },
@@ -105,6 +107,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Serve => {
             let state = agentos::api::bootstrap(cfg.clone()).await?;
+            tokio::spawn(agentos::api::schedules::ticker(state.clone()));
             let app = agentos::api::router(state);
             let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
             println!(
@@ -115,6 +118,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Worker => {
             let state = agentos::api::bootstrap(cfg.clone()).await?;
+            tokio::spawn(agentos::api::schedules::ticker(state.clone()));
             agentos::engine::worker::spawn(state).await;
             tokio::signal::ctrl_c().await.ok();
         }
@@ -125,7 +129,7 @@ async fn main() -> anyhow::Result<()> {
             api,
             admin_key,
         } => agentos::workbench::apps(cmd, &api, &admin_key).await?,
-        Command::Runs { args, api } => agentos::workbench::runs(args, &api).await?,
+        Command::Runs { args, cmd, api } => agentos::workbench::runs(args, cmd, &api).await?,
         Command::Ledger { args, api } => agentos::workbench::ledger(args, &api).await?,
     }
     Ok(())

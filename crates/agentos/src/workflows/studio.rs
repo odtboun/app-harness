@@ -49,14 +49,13 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
                         "Brief: {prompt}\nProduce a three-shot plan for a still-image set."
                     )),
                 ];
-                let out = io
-                    .llm
-                    .complete(
-                        request(model, messages, "plan", true),
-                        std::sync::Arc::new(|_| {}),
-                    )
-                    .await
-                    .map_err(|e| AppError::Other(anyhow::anyhow!("plan: {e}")))?;
+                let out = crate::providers::cache::complete(
+                    &io,
+                    request(model, messages, "plan", true),
+                    std::sync::Arc::new(|_| {}),
+                )
+                .await
+                .map_err(|e| AppError::Other(anyhow::anyhow!("plan: {e}")))?;
                 let parsed: Value = serde_json::from_str(&out.text).map_err(|e| {
                     AppError::Unprocessable(format!("planner returned invalid JSON: {e}"))
                 })?;
@@ -328,14 +327,13 @@ async fn review_step(
                         images.len()
                     )),
                 ];
-                let out = io
-                    .llm
-                    .complete(
-                        request(model, messages, "review", true),
-                        std::sync::Arc::new(|_| {}),
-                    )
-                    .await
-                    .map_err(|e| AppError::Other(anyhow::anyhow!("review: {e}")))?;
+                let out = crate::providers::cache::complete(
+                    &io,
+                    request(model, messages, "review", true),
+                    std::sync::Arc::new(|_| {}),
+                )
+                .await
+                .map_err(|e| AppError::Other(anyhow::anyhow!("review: {e}")))?;
                 let parsed: Value = serde_json::from_str(&out.text).unwrap_or_else(|_| {
                     json!({ "score": 0.8, "notes": out.text, "verdict": "ship" })
                 });

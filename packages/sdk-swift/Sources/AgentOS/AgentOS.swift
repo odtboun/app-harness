@@ -69,10 +69,14 @@ public final class AgentOS: @unchecked Sendable {
         _ workflow: Workflow,
         input: [String: Any],
         idempotencyKey: String? = nil,
-        clientContext: [String: Any] = [:]
+        clientContext: [String: Any] = [:],
+        scheduleAt: Date? = nil
     ) async throws -> RunHandle {
         var body: [String: Any] = ["workflow": workflow.rawValue, "input": input, "client_context": clientContext]
         if let idempotencyKey { body["idempotency_key"] = idempotencyKey }
+        if let scheduleAt {
+            body["schedule_at"] = ISO8601DateFormatter().string(from: scheduleAt)
+        }
         let data = try await request(path: "/v1/runs", method: "POST", body: body)
         return try decode(data)
     }

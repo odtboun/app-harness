@@ -53,3 +53,6 @@ node e2e/acceptance.mjs
 
 echo "▸ workbench suite (control plane)"
 node e2e/workbench.mjs
+
+echo "▸ stage-0 additions (schedules, replay, cache, webhooks, config version)"
+node e2e/stage0.mjs

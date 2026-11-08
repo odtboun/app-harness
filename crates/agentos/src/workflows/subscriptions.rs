@@ -37,14 +37,13 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
                     Msg::system(system),
                     Msg::user(format!("Subscriptions: {subscriptions}")),
                 ];
-                let out = io
-                    .llm
-                    .complete(
-                        request(model, messages, "subscription_audit", true),
-                        std::sync::Arc::new(|_| {}),
-                    )
-                    .await
-                    .map_err(|e| AppError::Other(anyhow::anyhow!("audit: {e}")))?;
+                let out = crate::providers::cache::complete(
+                    &io,
+                    request(model, messages, "subscription_audit", true),
+                    std::sync::Arc::new(|_| {}),
+                )
+                .await
+                .map_err(|e| AppError::Other(anyhow::anyhow!("audit: {e}")))?;
                 let parsed: Value = serde_json::from_str(&out.text)
                     .map_err(|e| AppError::Unprocessable(format!("auditor returned invalid JSON: {e}")))?;
                 Ok::<_, AppError>(json!({ "audit": parsed, "cost": out.cost_micros, "tokens_in": out.tokens_in, "tokens_out": out.tokens_out }))

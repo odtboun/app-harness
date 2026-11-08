@@ -18,6 +18,12 @@ pub struct Config {
     pub media: MediaConfig,
     pub s3: S3Config,
     pub signal_webhook: Option<String>,
+    /// Fallback destination for `run.completed` webhooks when an app has no
+    /// `webhooks.run_completed` in its config.
+    pub run_webhook: Option<String>,
+    /// exact | off — exact caches deterministic responses per app (per-user unless
+    /// the app opts into app scope).
+    pub llm_cache: String,
     pub push: PushConfig,
     pub data_dir: String,
 }
@@ -113,6 +119,8 @@ impl Config {
             signal_webhook: env::var("SIGNAL_WEBHOOK_URL")
                 .ok()
                 .filter(|v| !v.is_empty()),
+            run_webhook: env::var("RUN_WEBHOOK_URL").ok().filter(|v| !v.is_empty()),
+            llm_cache: var("LLM_CACHE", "exact"),
             push: PushConfig {
                 provider: var("PUSH_PROVIDER", "log"),
                 expo_url: var("EXPO_PUSH_URL", "https://exp.host/--/api/v2/push/send"),

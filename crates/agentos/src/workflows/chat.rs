@@ -110,9 +110,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             let sink: crate::providers::llm::DeltaSink = std::sync::Arc::new(move |delta: &str| {
                 let _ = tx.send(delta.to_string());
             });
-            let out = io
-                .llm
-                .complete(req.clone(), sink)
+            let out = crate::providers::cache::complete(&io, req.clone(), sink)
                 .await
                 .map_err(|e| AppError::Other(anyhow::anyhow!("llm: {e}")))?;
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;

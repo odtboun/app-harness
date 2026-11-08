@@ -37,7 +37,13 @@ const server = http.createServer((req, res) => {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const eventId = req.headers["x-agentos-event-id"] ?? "unknown";
-      const record = { receivedAt: new Date().toISOString(), eventId, body: JSON.parse(body || "{}") };
+      const record = {
+        receivedAt: new Date().toISOString(),
+        eventId,
+        signature: req.headers["x-leftspin-signature"] ?? null,
+        raw: body,
+        body: JSON.parse(body || "{}"),
+      };
       events.push(record);
       fs.appendFileSync(OUT, JSON.stringify(record) + "\n");
       console.log(`[sink] ${record.body?.events?.[0]?.event_name ?? "event"} id=${eventId}`);
