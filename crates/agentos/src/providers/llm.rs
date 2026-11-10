@@ -233,6 +233,15 @@ pub fn mock_text(req: &LlmRequest) -> String {
         .map(|m| m.content.clone())
         .unwrap_or_default();
     let seed = hash(&format!("{}:{}", req.task, last));
+    // a caller that asks for JSON gets JSON, whatever the task is
+    if req.json_mode && req.task == "chat" {
+        return json!({
+            "answer": pick(seed, &["read", "write", "summarise", "translate"]),
+            "confidence": 0.91,
+            "echo": last.chars().take(60).collect::<String>(),
+        })
+        .to_string();
+    }
     match req.task.as_str() {
         "plan" => {
             let concept = pick(

@@ -97,7 +97,13 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     messages.extend(history);
     messages.push(Msg::user(message.clone()));
 
-    let req = request(model, messages, "chat", false);
+    // `config.json_mode` lets the same workflow serve extraction/classification apps:
+    // the provider is asked for JSON and the parsed value is returned alongside the text.
+    let json_mode = app_cfg
+        .pointer("/json_mode")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let req = request(model, messages, "chat", json_mode);
     let output = ctx
         .step("llm.complete", |io| async move {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -141,8 +147,15 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     })
     .await?;
 
+    let parsed = if json_mode {
+        serde_json::from_str::<Value>(&output.text).ok()
+    } else {
+        None
+    };
+
     Ok(json!({
         "text": output.text,
+        "json": parsed,
         "model": output.model,
         "provider": output.provider,
         "usage": {
