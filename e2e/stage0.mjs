@@ -245,5 +245,33 @@ for (const run of [first, second]) {
   await http("POST", `/v1/runs/${run.body.run_id}/cancel`, { token: cacheToken }).catch(() => {});
 }
 
+// ── 8. json_mode: the same chat workflow serves extraction apps ─────────────
+await http("PATCH", `/v1/admin/apps/${nova.id}`, {
+  admin: nova.secret_key,
+  body: { config: { json_mode: true } },
+});
+const jsonToken = await session(nova);
+const jsonRun = await http("POST", "/v1/runs", {
+  token: jsonToken,
+  body: { workflow: "chat", input: { message: "classify: the parcel arrived late" } },
+});
+const jsonDone = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${jsonRun.body.run_id}`, { token: jsonToken });
+    return d.body.run?.status === "completed" ? d.body : null;
+  },
+  { label: "json run" }
+);
+check(
+  "json_mode returns a parsed object, not a string to reparse",
+  typeof jsonDone.run.output?.json === "object" && jsonDone.run.output.json !== null,
+  JSON.stringify(jsonDone.run.output?.json).slice(0, 60)
+);
+// leave the app as we found it
+await http("PATCH", `/v1/admin/apps/${nova.id}`, {
+  admin: nova.secret_key,
+  body: { config: { json_mode: false } },
+});
+
 console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — stage-0 additions: ${results.length - failures}/${results.length} checks`);
 process.exit(failures === 0 ? 0 : 1);
