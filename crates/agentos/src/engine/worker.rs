@@ -10,6 +10,17 @@ use crate::signals;
 use crate::state::AppState;
 use crate::AppError;
 
+/// Set on SIGTERM so worker slots stop claiming new work instead of exiting mid-run.
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn stop() {
+    STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn is_stopping() -> bool {
+    STOPPING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub async fn spawn(state: AppState) {
     let concurrency = state.cfg.worker_concurrency.max(1);
     tracing::info!(concurrency, worker = %state.cfg.worker_id, "durable worker started");
@@ -24,6 +35,10 @@ pub async fn spawn(state: AppState) {
 
 async fn worker_loop(state: AppState, slot: String) {
     loop {
+        if is_stopping() {
+            tracing::info!(slot = %slot, "worker slot stopping");
+            return;
+        }
         match claim(&state, &slot).await {
             Ok(Some(claim)) => {
                 if let Err(err) = execute(&state, claim, &slot).await {

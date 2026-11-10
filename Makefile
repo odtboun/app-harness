@@ -51,6 +51,19 @@ e2e:
 	@node e2e/workbench.mjs
 	@node e2e/stage0.mjs
 
+# ── deployment ───────────────────────────────────────────────────────────────
+deploy-image:
+	@docker build -f deploy/allinone/Dockerfile -t leftspin:allinone .
+
+deploy-local: deploy-image
+	@docker rm -f leftspin-test >/dev/null 2>&1 || true
+	@docker run -d --name leftspin-test -p 8090:8080 -v leftspin-test-data:/data \
+		-e LEFTSPIN_SEED_DEMO=1 leftspin:allinone >/dev/null
+	@printf "waiting for health"; for i in $$(seq 1 90); do \
+		curl -fsS localhost:8090/v1/health >/dev/null 2>&1 && break; printf "."; sleep 1; done; echo
+	@curl -s localhost:8090/v1/health; echo
+	@echo "logs: docker logs -f leftspin-test   (app keys are printed by the seed)"
+
 test-swift:
 	@cd packages/sdk-swift && swift test
 	@echo "(live: AGENTOS_APP_KEY=pk_… swift test --filter LiveTests)"

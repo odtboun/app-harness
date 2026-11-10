@@ -49,7 +49,7 @@ pub async fn connect(url: &str) -> anyhow::Result<PgPool> {
     Ok(pool)
 }
 
-pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
+pub async fn migrate(pool: &PgPool, app_password: Option<&str>) -> anyhow::Result<()> {
     // Ordered, idempotent DDL. Applied as the admin role (role creation + grants).
     for sql in [
         include_str!("../migrations/0001_init.sql"),
@@ -59,6 +59,20 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
         include_str!("../migrations/0005_stage0.sql"),
     ] {
         sqlx::raw_sql(sql).execute(pool).await?;
+    }
+    // The role is created with a development password so the sandbox works out of
+    // the box. A real deployment must rotate it, or every database in the world
+    // shares the same credential.
+    if let Some(password) = app_password {
+        sqlx::raw_sql("alter role agentos_app with password $1")
+            .execute(pool)
+            .await
+            .ok();
+        // raw_sql has no bind parameters; use a quoted literal instead
+        let escaped = password.replace('\'', "''");
+        sqlx::query(&format!("alter role agentos_app with password '{escaped}'"))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }

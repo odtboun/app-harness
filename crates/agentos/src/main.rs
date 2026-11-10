@@ -20,7 +20,12 @@ enum Command {
         reset: bool,
     },
     /// Run the HTTP API
-    Serve,
+    Serve {
+        /// Also run the durable worker and scheduler in this process
+        /// (the shape a single-container deployment needs)
+        #[arg(long)]
+        with_worker: bool,
+    },
     /// Run the durable worker (separate process on purpose: kill it and watch runs resume)
     Worker,
     /// Check the local sandbox wiring (--live also calls both model providers once)
@@ -43,6 +48,8 @@ enum Command {
         #[arg(long, env = "ADMIN_KEY", default_value = "")]
         admin_key: String,
     },
+    /// Create an app on a deployment, print its keys, optionally write an Xcode xcconfig
+    Init(agentos::workbench::InitArgs),
     /// Workbench: run list, live journal tail, and journal replay
     Runs {
         #[command(flatten)]
@@ -79,14 +86,14 @@ async fn main() -> anyhow::Result<()> {
             let url =
                 std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
             let pool = agentos::db::connect(&url).await?;
-            agentos::db::migrate(&pool).await?;
+            agentos::db::migrate(&pool, cfg.app_db_password.as_deref()).await?;
             println!("migrations applied");
         }
         Command::Seed { reset } => {
             let url =
                 std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
             let pool = agentos::db::connect(&url).await?;
-            agentos::db::migrate(&pool).await?;
+            agentos::db::migrate(&pool, cfg.app_db_password.as_deref()).await?;
             let apps = agentos::seed::seed(&pool, reset).await?;
             std::fs::create_dir_all(&cfg.data_dir)?;
             let payload = json!({
@@ -105,22 +112,52 @@ async fn main() -> anyhow::Result<()> {
             )?;
             println!("{}", serde_json::to_string_pretty(&payload)?);
         }
-        Command::Serve => {
+        Command::Serve { with_worker } => {
+            guard_production(&cfg)?;
             let state = agentos::api::bootstrap(cfg.clone()).await?;
             tokio::spawn(agentos::api::schedules::ticker(state.clone()));
+            if with_worker {
+                // one process, one container: the shape a $1/month deployment needs
+                tokio::spawn(agentos::engine::worker::spawn(state.clone()));
+                println!("  worker        embedded in this process");
+            }
             let app = agentos::api::router(state);
             let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
             println!(
-                "\n  AgentOS API  http://localhost:{}\n  health       /v1/health\n",
+                "\n  leftspin API  http://localhost:{}\n  health        /v1/health\n",
                 cfg.bind_addr.rsplit(':').next().unwrap_or("8080")
             );
-            axum::serve(listener, app).await?;
+
+            let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(async {
+                        let _ = drain_rx.await;
+                    })
+                    .await
+            });
+            shutdown_signal().await;
+            tracing::info!("draining: no new connections, in-flight requests get 25s");
+            agentos::engine::worker::stop();
+            let _ = drain_tx.send(());
+            if tokio::time::timeout(std::time::Duration::from_secs(25), server)
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    "drain cap reached; open streams are closed and clients resume from `after`"
+                );
+            }
         }
         Command::Worker => {
+            guard_production(&cfg)?;
             let state = agentos::api::bootstrap(cfg.clone()).await?;
             tokio::spawn(agentos::api::schedules::ticker(state.clone()));
-            agentos::engine::worker::spawn(state).await;
-            tokio::signal::ctrl_c().await.ok();
+            tokio::spawn(agentos::engine::worker::spawn(state));
+            shutdown_signal().await;
+            agentos::engine::worker::stop();
+            // give in-flight runs a moment; anything unfinished is recovered by the lease
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
         Command::Doctor { live } => doctor(&cfg, live).await?,
         Command::Demo { api } => demo(&cfg, &api).await?,
@@ -129,10 +166,67 @@ async fn main() -> anyhow::Result<()> {
             api,
             admin_key,
         } => agentos::workbench::apps(cmd, &api, &admin_key).await?,
+        Command::Init(args) => agentos::workbench::init(args).await?,
         Command::Runs { args, cmd, api } => agentos::workbench::runs(args, cmd, &api).await?,
         Command::Ledger { args, api } => agentos::workbench::ledger(args, &api).await?,
     }
     Ok(())
+}
+
+/// Refuse to serve a public deployment with development defaults. A deployed box
+/// with the sandbox JWT secret is a forgeable-identity bug, so this is a boot-time
+/// check rather than a warning in a log nobody reads.
+fn guard_production(cfg: &agentos::config::Config) -> anyhow::Result<()> {
+    if cfg.env_name != "production" {
+        return Ok(());
+    }
+    let dev_defaults = [
+        "dev-only-jwt-secret-change-me",
+        "agnt_admin_dev_key",
+        "dev-only-artifact-secret",
+    ];
+    for (name, value) in [
+        ("JWT_SECRET", &cfg.jwt_secret),
+        ("ADMIN_KEY", &cfg.admin_key),
+        ("ARTIFACT_SIGNING_SECRET", &cfg.artifact_signing_secret),
+    ] {
+        if value.len() < 32 || dev_defaults.contains(&value.as_str()) {
+            anyhow::bail!(
+                "{name} must be a random value of at least 32 characters when APP_ENV=production"
+            );
+        }
+    }
+    if !cfg.public_base_url.starts_with("https://") {
+        anyhow::bail!(
+            "PUBLIC_BASE_URL must be https:// in production: it mints stream and artifact URLs"
+        );
+    }
+    if cfg.app_db_password.is_none() {
+        anyhow::bail!("APP_DB_PASSWORD must be set in production: the app role is created with a known development password");
+    }
+    Ok(())
+}
+
+/// SIGINT or SIGTERM, whichever arrives first.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()> {

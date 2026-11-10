@@ -1,0 +1,48 @@
+name: leftspin
+
+# One application container (Postgres + API + worker) behind Caddy.
+# Caddy terminates TLS and is the only process with a public port.
+
+services:
+  leftspin:
+    build:
+      context: ../..
+      dockerfile: deploy/allinone/Dockerfile
+    image: ${LEFTSPIN_IMAGE:-leftspin:allinone}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # set by bootstrap.sh; must be https or the binary refuses to boot in production
+      PUBLIC_BASE_URL: https://${DOMAIN}
+      APP_ENV: production
+    volumes:
+      - leftspin-data:/data
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/v1/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 60s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      leftspin:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  leftspin-data:
+  caddy-data:
+  caddy-config:

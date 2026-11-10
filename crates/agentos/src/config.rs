@@ -2,6 +2,11 @@ use std::env;
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// `dev` (default) or `production`. Production refuses dev defaults.
+    pub env_name: String,
+    /// Password to set on the non-superuser `agentos_app` role at migrate time.
+    /// The migration creates it with a known development password; production must override it.
+    pub app_db_password: Option<String>,
     pub database_url: String,
     pub bind_addr: String,
     pub public_base_url: String,
@@ -74,6 +79,8 @@ impl Config {
         let media_provider = var("MEDIA_PROVIDER", "mock");
         let s3_endpoint = env::var("S3_ENDPOINT").ok().filter(|v| !v.is_empty());
         Self {
+            env_name: var("APP_ENV", "dev"),
+            app_db_password: env::var("APP_DB_PASSWORD").ok().filter(|v| !v.is_empty()),
             database_url: var("DATABASE_URL", "postgres://localhost:5432/agentos"),
             bind_addr: var("BIND_ADDR", "0.0.0.0:8080"),
             public_base_url: var("PUBLIC_BASE_URL", "http://localhost:8080"),

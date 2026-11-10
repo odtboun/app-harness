@@ -164,6 +164,31 @@ agentos ledger --app <id> --secret-key sk_… --verify
 key. Every mutation — app creation, config change, key rotation — lands in the app's hash-chained audit
 ledger with `actor=admin`, so the audit trail covers the control plane too, not just runs.
 
+## Deploying
+
+One image is a complete backend (Postgres + API + worker + scheduler):
+
+```bash
+make deploy-image                 # or: docker build -f deploy/allinone/Dockerfile -t leftspin:allinone .
+make deploy-local                 # run it on :8090 with demo apps, mock models
+
+# maritime.sh (~$1-2/mo, public HTTPS, sleeps when idle)
+maritime create my-app --repo https://github.com/<you>/<repo> \
+  --dockerfile deploy/allinone/Dockerfile --public --port 8080 --memory 4096
+
+# or any VPS
+scp -r deploy/vps root@host:/opt/leftspin && ssh root@host 'cd /opt/leftspin && ./bootstrap.sh api.example.com'
+```
+
+Then create the app on that deployment and write the Xcode config:
+
+```bash
+leftspin init --api https://<your-url> --admin-key <ADMIN_KEY> \
+  --name "MyApp" --slug myapp --xcconfig ./Leftspin.xcconfig
+```
+
+Full guide, including the production boot guard and backups: [`docs/DEPLOY.md`](docs/DEPLOY.md).
+
 ## Scheduling, webhooks, replay, cache
 
 ```bash
@@ -400,6 +425,7 @@ single Postgres: M0 proves correctness, not throughput. Full list in
 | [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | production cloud choice, services, DB/queue/cache/observability, cost tiers, and what I'd change from the current plan |
 | [`docs/OFFERING.md`](docs/OFFERING.md) | the complete offering, 79 items in 9 groups |
 | [`docs/OFFERING_STAGES.md`](docs/OFFERING_STAGES.md) | every offering item → stage, with reason, plus the 7 cheap stage-0 additions |
+| [`docs/DEPLOY.md`](docs/DEPLOY.md) | one-container deploy: maritime.sh (~$1/mo), a VPS, or a laptop |
 | [`docs/OSS_BOUNDARY.md`](docs/OSS_BOUNDARY.md) | what is Apache-2.0, what is BUSL-1.1, and why (proposed) |
 | [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary, open decisions |
 | [`docs/IOS_CLIENT.md`](docs/IOS_CLIENT.md) | adding the Swift package to an Xcode app (ATS, base URL, key model) |
