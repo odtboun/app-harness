@@ -1,0 +1,33 @@
+# leftspin
+
+> Runtime for mobile apps with AI features: durable multi-step jobs, streaming, per-user isolation,
+> provider keys off the device. Rust + Postgres + S3. SDKs: Swift (iOS/macOS), TypeScript.
+
+Canonical entry point for coding agents: [AGENTS.md](https://github.com/odtboun/mobile-agent-backend/blob/main/AGENTS.md)
+
+## Docs
+
+- [AGENTS.md](https://github.com/odtboun/mobile-agent-backend/blob/main/AGENTS.md): rules, local setup, known gaps
+- [docs/IOS_CLIENT.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/IOS_CLIENT.md): Swift package, ATS, key model
+- [docs/MIGRATION.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/MIGRATION.md): replace one backend call
+- [docs/DEPLOY.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/DEPLOY.md): one-container deploy, VPS, maritime
+- [docs/ARCHITECTURE_STAGES.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/ARCHITECTURE_STAGES.md): local → pilot → commercial
+- [docs/OFFERING_STAGES.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/OFFERING_STAGES.md): every capability, its stage, and whether it is tested
+
+## Core shape
+
+```
+POST /v1/session      pk + external user id -> short-lived JWT
+POST /v1/runs         workflow: chat | studio_job | subscription_audit
+GET  /v1/runs/{id}/events?after=<seq>   SSE, resumable
+POST /v1/runs/{id}/approve              human-in-the-loop gate
+POST /v1/schedules    cron or every_seconds
+GET  /v1/usage        per user, per app
+```
+
+## Local
+
+```
+make setup && make dev      # API :8080, worker, Postgres, MinIO, demo apps
+make e2e                    # 72 checks
+```
