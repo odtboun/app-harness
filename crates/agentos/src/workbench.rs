@@ -94,8 +94,6 @@ pub enum AppsCmd {
 
 #[derive(clap::Args)]
 pub struct InitArgs {
-    #[arg(long, env = "AGENTOS_API", default_value = "http://localhost:8080")]
-    pub api: String,
     #[arg(long, env = "ADMIN_KEY")]
     pub admin_key: String,
     #[arg(long)]
@@ -109,8 +107,8 @@ pub struct InitArgs {
 
 /// `leftspin init` — the first thing a solo dev runs against a new deployment:
 /// create the app, print the keys, and optionally write the Xcode config file.
-pub async fn init(args: InitArgs) -> anyhow::Result<()> {
-    let base = api_base(&args.api);
+pub async fn init(api: &str, args: InitArgs) -> anyhow::Result<()> {
+    let base = api_base(api);
     let created = call(
         "POST",
         &format!("{base}/v1/admin/apps"),

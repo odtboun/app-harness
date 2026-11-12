@@ -8,6 +8,15 @@ use serde_json::json;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Control API base URL — any deployment, local or hosted.
+    /// Global so `leftspin runs tail <id> --api https://…` works too.
+    #[arg(
+        long,
+        env = "AGENTOS_API",
+        default_value = "http://localhost:8080",
+        global = true
+    )]
+    api: String,
 }
 
 #[derive(Subcommand)]
@@ -35,16 +44,11 @@ enum Command {
         live: bool,
     },
     /// Run a scripted demo against a running API
-    Demo {
-        #[arg(long, default_value = "http://localhost:8080")]
-        api: String,
-    },
+    Demo,
     /// Workbench: create/inspect apps, edit config, rotate keys (control API client)
     Apps {
         #[command(subcommand)]
         cmd: agentos::workbench::AppsCmd,
-        #[arg(long, env = "AGENTOS_API", default_value = "http://localhost:8080")]
-        api: String,
         #[arg(long, env = "ADMIN_KEY", default_value = "")]
         admin_key: String,
     },
@@ -56,15 +60,11 @@ enum Command {
         args: agentos::workbench::RunsArgs,
         #[command(subcommand)]
         cmd: Option<agentos::workbench::RunsCmd>,
-        #[arg(long, env = "AGENTOS_API", default_value = "http://localhost:8080")]
-        api: String,
     },
     /// Workbench: app-wide audit ledger, with chain verification
     Ledger {
         #[command(flatten)]
         args: agentos::workbench::LedgerArgs,
-        #[arg(long, env = "AGENTOS_API", default_value = "http://localhost:8080")]
-        api: String,
     },
 }
 
@@ -81,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let cfg = agentos::config::Config::from_env();
 
+    let api = cli.api.clone();
     match cli.command {
         Command::Migrate => {
             let url =
@@ -160,15 +161,11 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
         Command::Doctor { live } => doctor(&cfg, live).await?,
-        Command::Demo { api } => demo(&cfg, &api).await?,
-        Command::Apps {
-            cmd,
-            api,
-            admin_key,
-        } => agentos::workbench::apps(cmd, &api, &admin_key).await?,
-        Command::Init(args) => agentos::workbench::init(args).await?,
-        Command::Runs { args, cmd, api } => agentos::workbench::runs(args, cmd, &api).await?,
-        Command::Ledger { args, api } => agentos::workbench::ledger(args, &api).await?,
+        Command::Demo => demo(&cfg, &api).await?,
+        Command::Apps { cmd, admin_key } => agentos::workbench::apps(cmd, &api, &admin_key).await?,
+        Command::Init(args) => agentos::workbench::init(&api, args).await?,
+        Command::Runs { args, cmd } => agentos::workbench::runs(args, cmd, &api).await?,
+        Command::Ledger { args } => agentos::workbench::ledger(args, &api).await?,
     }
     Ok(())
 }

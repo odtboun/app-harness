@@ -11,6 +11,25 @@ ad accounts actually need.
 
 ---
 
+## Use a coding agent
+
+Paste this into Claude Code, Codex or Cursor, from your app's repository:
+
+```
+Read https://github.com/odtboun/mobile-agent-backend/blob/main/AGENTS.md first — it has the hard
+rules and the known gaps. Then add leftspin to this iOS app: ask me for the backend URL and admin
+key (or use my local sandbox at http://localhost:8080). Run `leftspin init` to create the app and
+write Leftspin.xcconfig, add packages/sdk-swift to the Xcode project, and replace exactly one call —
+the one that talks to my AI backend — with client.chat(...) or client.createRun(.studioJob, ...).
+Do not change my UI or business logic, and show me the diff before applying it. Then run it in the
+simulator and use `leftspin runs tail <run-id>` to show me what happened.
+```
+
+The agent-reader entry point is [`AGENTS.md`](AGENTS.md); the same content is at
+[`llms.txt`](llms.txt) for tools that look for it.
+
+---
+
 ## Quickstart
 
 ```bash
