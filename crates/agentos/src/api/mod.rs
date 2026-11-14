@@ -60,6 +60,14 @@ pub fn router(state: AppState) -> Router {
             get(admin::get_app).patch(admin::patch_app),
         )
         .route("/v1/admin/apps/{id}/rotate-keys", post(admin::rotate_keys))
+        .route(
+            "/v1/admin/apps/{id}/context",
+            get(admin::get_context).post(admin::put_context),
+        )
+        .route(
+            "/v1/admin/apps/{id}/context/activate",
+            post(admin::activate_context),
+        )
         .route("/v1/admin/apps/{id}/overview", get(admin::overview))
         .route("/v1/admin/apps/{id}/signals", get(admin::signals))
         .route("/v1/admin/apps/{id}/runs", get(admin::runs))

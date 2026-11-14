@@ -542,3 +542,219 @@ pub async fn run_events(
         json!({ "run_id": run_id, "status": status, "events": events }),
     ))
 }
+
+// ── app contexts (docs/HARNESS_RUNTIME_CONTRACT.md §2.1) ──────────────────────
+//
+// The app context is a versioned artefact, not a mutable setting: a run records the
+// version that produced it, so "the answer got worse / the bill went up" is
+// answerable against an exact prompt. Uploads are normalised JSON — the CLI parses
+// YAML and posts the result, so this service never needs a YAML dependency.
+
+#[derive(Deserialize)]
+pub struct PutContext {
+    /// `{ system, policy, examples, tools[], playbooks{} }`
+    pub spec: Value,
+    /// Activate on upload. Default true — an uploaded context that nothing uses is
+    /// almost never what the caller meant.
+    #[serde(default)]
+    pub activate: Option<bool>,
+}
+
+pub async fn put_context(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PutContext>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let tenant = Tenant::app(id);
+
+    // Validate by actually packing it: a context that cannot produce a stable prefix
+    // is a config error the caller must see now, not at the first user request.
+    let config_hash = crate::prompt::sha256_hex(&crate::prompt::canonical_json(&body.spec));
+    let context = crate::prompt::context_from_spec(&body.spec, 0, &config_hash);
+    let prefix = crate::prompt::app_prefix(&context).map_err(AppError::BadRequest)?;
+
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+
+    // Uploading the same bytes twice must not burn a version: a version number is
+    // what a run is attributed to, and spurious versions make that attribution lie.
+    let existing: Option<(i32, i32)> = sqlx::query_as(
+        "select distinct on (c.config_hash) c.version, a.active_context_version
+           from app_contexts c join apps a on a.id = c.app_id
+          where c.app_id = $1 and c.config_hash = $2
+          order by c.config_hash, c.version desc",
+    )
+    .bind(id)
+    .bind(&config_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (version, created) = match existing {
+        Some((version, _)) => (version, false),
+        None => {
+            let version: i32 = sqlx::query_scalar(
+                "select coalesce(max(version), 0) + 1 from app_contexts where app_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query(
+                "insert into app_contexts (app_id, version, config_hash, spec)
+                 values ($1,$2,$3,$4)",
+            )
+            .bind(id)
+            .bind(version)
+            .bind(&config_hash)
+            .bind(&body.spec)
+            .execute(&mut *tx)
+            .await?;
+            (version, true)
+        }
+    };
+
+    let activate = body.activate.unwrap_or(true);
+    if activate {
+        sqlx::query("update apps set active_context_version = $2 where id = $1")
+            .bind(id)
+            .bind(version)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    db::ledger_append(
+        &state.pool,
+        &tenant,
+        None,
+        "admin",
+        if created {
+            "app.context_uploaded"
+        } else {
+            "app.context_reused"
+        },
+        "app_context",
+        json!({
+            "version": version,
+            "config_hash": config_hash,
+            "prefix_hash": prefix.hash,
+            "active": activate,
+        }),
+    )
+    .await
+    .ok();
+
+    tx.commit().await?;
+
+    Ok(Json(json!({
+        "version": version,
+        "created": created,
+        "active": activate,
+        "config_hash": config_hash,
+        "app_prefix_hash": prefix.hash,
+        "prefix_tokens_est": prefix.tokens_est,
+        "tools_inline": prefix.tools.len(),
+        "tools_declared": context.tools.len(),
+        "legacy": false,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ActivateContext {
+    pub version: i32,
+}
+
+pub async fn activate_context(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ActivateContext>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let tenant = Tenant::app(id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let spec: Option<Value> =
+        sqlx::query_scalar("select spec from app_contexts where app_id = $1 and version = $2")
+            .bind(id)
+            .bind(body.version)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(spec) = spec else {
+        return Err(AppError::NotFound(format!(
+            "context version {} does not exist for this app",
+            body.version
+        )));
+    };
+    sqlx::query("update apps set active_context_version = $2 where id = $1")
+        .bind(id)
+        .bind(body.version)
+        .execute(&mut *tx)
+        .await?;
+    let context = crate::prompt::context_from_spec(&spec, body.version, "");
+    let prefix = crate::prompt::app_prefix(&context).map_err(AppError::BadRequest)?;
+    db::ledger_append(
+        &state.pool,
+        &tenant,
+        None,
+        "admin",
+        "app.context_activated",
+        "app_context",
+        json!({ "version": body.version, "prefix_hash": prefix.hash }),
+    )
+    .await
+    .ok();
+    tx.commit().await?;
+    Ok(Json(json!({
+        "active_version": body.version,
+        "app_prefix_hash": prefix.hash,
+        "prefix_tokens_est": prefix.tokens_est,
+    })))
+}
+
+pub async fn get_context(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let tenant = Tenant::app(id);
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let row: Option<(i32, String, Value, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "select c.version, c.config_hash, c.spec, c.created_at
+           from app_contexts c
+           join apps a on a.id = c.app_id and a.active_context_version = c.version
+          where c.app_id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let versions: Vec<i32> = sqlx::query_scalar(
+        "select version from app_contexts where app_id = $1 order by version desc limit 20",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let Some((version, config_hash, spec, created_at)) = row else {
+        return Ok(Json(json!({
+            "active_version": null,
+            "versions": versions,
+            "note": "no uploaded context; the app runs on apps.config",
+        })));
+    };
+    let prefix = crate::prompt::app_prefix(&crate::prompt::context_from_spec(
+        &spec,
+        version,
+        &config_hash,
+    ))
+    .ok()
+    .map(|p| json!({ "app_prefix_hash": p.hash, "prefix_tokens_est": p.tokens_est }));
+    Ok(Json(json!({
+        "active_version": version,
+        "versions": versions,
+        "config_hash": config_hash,
+        "created_at": created_at,
+        "spec": spec,
+        "packed": prefix,
+    })))
+}

@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod engine;
 pub mod error;
+pub mod prompt;
 pub mod providers;
 pub mod push;
 pub mod seed;

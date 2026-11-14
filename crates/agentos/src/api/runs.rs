@@ -18,6 +18,12 @@ use crate::AppError;
 
 const WORKFLOWS: [&str; 3] = ["chat", "studio_job", "subscription_audit"];
 
+/// Task shapes from the harness (T1–T9). Recorded so cost and latency can be
+/// attributed per workload later; nothing branches on them yet.
+const SHAPES: [&str; 8] = [
+    "extract", "media", "converse", "plan", "research", "transact", "ui", "batch",
+];
+
 #[derive(Deserialize)]
 pub struct CreateRun {
     pub workflow: String,
@@ -31,6 +37,15 @@ pub struct CreateRun {
     /// run id) and the claim query skips it until it is due.
     #[serde(default)]
     pub schedule_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Optional workload shape (docs/HARNESS_RUNTIME_CONTRACT.md §2.3).
+    #[serde(default)]
+    pub shape: Option<String>,
+    /// Playbooks from the app context, appended to the tail for this run only.
+    #[serde(default)]
+    pub playbooks: Vec<String>,
+    /// Per-run money and step ceiling. The harness calls this budget-first.
+    #[serde(default)]
+    pub budget: Value,
 }
 
 pub async fn create(
@@ -52,6 +67,21 @@ pub async fn create(
     };
     input["client_context"] = body.client_context.clone();
 
+    if let Some(shape) = &body.shape {
+        if !SHAPES.contains(&shape.as_str()) {
+            return Err(AppError::BadRequest(format!(
+                "unknown shape '{shape}' (expected one of {SHAPES:?})"
+            )));
+        }
+        input["shape"] = json!(shape);
+    }
+    if !body.playbooks.is_empty() {
+        input["playbooks"] = json!(body.playbooks);
+    }
+    if !body.budget.is_null() {
+        input["budget"] = body.budget.clone();
+    }
+
     // entitlements: inspect but do not let a client widen them
     let app_row: Option<(Value, i32)> =
         sqlx::query_as("select config, config_version from apps where id = $1")
@@ -61,14 +91,28 @@ pub async fn create(
     let (app_cfg, config_version) = app_row.unwrap_or_else(|| (json!({}), 1));
     enforce_quota(&state, &tenant, &app_cfg).await?;
 
+    // The app prefix is shared by every user of the app, so it is known at creation
+    // — it does not depend on the user or the request. Apps that have never uploaded
+    // a context have no row here; their workflow records the prefix when it packs.
+    let prefix = crate::prompt::active_prefix(&state.pool, &tenant).await;
+    let (context_version, app_prefix_hash, prefix_tokens_est) = match &prefix {
+        Some((version, packed)) => (
+            Some(*version),
+            Some(packed.hash.clone()),
+            Some(packed.tokens_est),
+        ),
+        None => (None, None, None),
+    };
+
     // The run keeps the version and a snapshot of the config that produced it, so
     // "which prompt/model/guardrails ran this" is answerable after the config changes.
     let scheduled_for = body.schedule_at;
     let mut tx = db::begin(&state.pool, &tenant).await?;
     let inserted: Option<(Uuid, String)> = sqlx::query_as(
         "insert into runs (app_id, user_id, workflow, input, idempotency_key,
-                           wake_at, config_version, config_snapshot)
-         values ($1,$2,$3,$4,$5,$6,$7,$8)
+                           wake_at, config_version, config_snapshot,
+                           context_version, app_prefix_hash, prefix_tokens_est)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
          on conflict (app_id, user_id, idempotency_key) where idempotency_key is not null
          do nothing
          returning id, status",
@@ -81,6 +125,9 @@ pub async fn create(
     .bind(scheduled_for)
     .bind(config_version)
     .bind(&app_cfg)
+    .bind(context_version)
+    .bind(app_prefix_hash.clone())
+    .bind(prefix_tokens_est)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -137,6 +184,9 @@ pub async fn create(
         "status": status,
         "workflow": body.workflow,
         "config_version": config_version,
+        "context_version": context_version,
+        "app_prefix_hash": app_prefix_hash,
+        "prefix_tokens_est": prefix_tokens_est,
         "scheduled_for": scheduled_for,
         "stream_url": format!("{}/v1/runs/{}/events", state.cfg.public_base_url, run_id),
     })))

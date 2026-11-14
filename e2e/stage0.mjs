@@ -273,5 +273,182 @@ await http("PATCH", `/v1/admin/apps/${nova.id}`, {
   body: { config: { json_mode: false } },
 });
 
+// ── 9. the app prefix: one byte string per app, shared by every user ────────
+//
+// docs/HARNESS_RUNTIME_CONTRACT.md §2.2. Two runs from two different users of the
+// same app must send byte-identical prefix bytes, or the provider's prefix cache can
+// never hit and every "caching" number is fiction.
+const prefixApp = apps.find((a) => a.slug === "luma-studio");
+const coldToken = await session(prefixApp);
+const coldRun = await http("POST", "/v1/runs", {
+  token: coldToken,
+  body: { workflow: "chat", input: { message: "what is the capital of Portugal" } },
+});
+const coldDone = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${coldRun.body.run_id}`, { token: coldToken });
+    return d.body.run?.status === "completed" ? d.body.run : null;
+  },
+  { label: "cold prefix run" }
+);
+
+const otherToken = await session(prefixApp);
+const warmRun = await http("POST", "/v1/runs", {
+  token: otherToken,
+  body: { workflow: "chat", input: { message: "what is the capital of Spain" } },
+});
+const warmDone = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${warmRun.body.run_id}`, { token: otherToken });
+    return d.body.run?.status === "completed" ? d.body.run : null;
+  },
+  { label: "warm prefix run" }
+);
+
+check(
+  "two different users of one app produce the same app prefix hash",
+  Boolean(coldDone.app_prefix_hash) && coldDone.app_prefix_hash === warmDone.app_prefix_hash,
+  String(coldDone.app_prefix_hash ?? "missing").slice(0, 24)
+);
+
+// Memory is what used to sit inside the system prompt. Writing it must move the
+// per-user block and leave the app prefix byte-identical — otherwise the cache is
+// per user again, which is the bug this whole change exists to remove.
+await http("POST", "/v1/memory", {
+  token: otherToken,
+  body: { key: "home_city", value: "Istanbul" },
+});
+const memRun = await http("POST", "/v1/runs", {
+  token: otherToken,
+  body: { workflow: "chat", input: { message: "where do I live" } },
+});
+const memDone = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${memRun.body.run_id}`, { token: otherToken });
+    return d.body.run?.status === "completed" ? d.body.run : null;
+  },
+  { label: "memory run" }
+);
+check(
+  "a user fact changes the per-user block and not the app prefix",
+  memDone.user_block_hash !== warmDone.user_block_hash &&
+    memDone.app_prefix_hash === warmDone.app_prefix_hash,
+  `prefix shared, block ${String(warmDone.user_block_hash).slice(0, 8)} -> ${String(memDone.user_block_hash).slice(0, 8)}`
+);
+check(
+  "the prefix cache still hits for that user",
+  (memDone.cache_read_tokens ?? 0) > 0,
+  `cache_read=${memDone.cache_read_tokens}`
+);
+check(
+  "the second user's input is served from the prefix cache",
+  (warmDone.cache_read_tokens ?? 0) > 0 && warmDone.cache_read_tokens <= warmDone.prefix_tokens_est + 8,
+  `cache_read=${warmDone.cache_read_tokens} prefixes=${warmDone.prefix_tokens_est}`
+);
+check(
+  "a cold prefix costs more input tokens than a warm one",
+  (warmDone.tokens_in ?? 0) < (coldDone.tokens_in ?? 0),
+  `${coldDone.tokens_in} cold vs ${warmDone.tokens_in} warm`
+);
+
+// ── 10. uploading an app context is a new immutable version ─────────────────
+const spec = {
+  // Unique per run, so the suite is idempotent: a re-run must produce a genuinely
+  // new version, and "the hash moved" must mean something.
+  system: `You are Concierge, the assistant inside Luma Studio (build ${Date.now()}). Answer in one sentence.`,
+  policy: { guardrails: ["never invent prices"] },
+  examples: "",
+  tools: [
+    {
+      name: "search",
+      description: "search the catalogue",
+      schema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
+      mode: "idempotent",
+      hot: true,
+    },
+  ],
+  playbooks: {},
+};
+const upload = await http("POST", `/v1/admin/apps/${prefixApp.id}/context`, {
+  admin: prefixApp.secret_key,
+  body: { spec },
+});
+check(
+  "an app context uploads as a validated version",
+  upload.status === 200 && upload.body.created === true && Number.isInteger(upload.body.version),
+  `v${upload.body.version} hash=${String(upload.body.app_prefix_hash).slice(0, 16)}`
+);
+check(
+  "the upload reports the packed prefix, not the file it was given",
+  Number.isInteger(upload.body.prefix_tokens_est) && upload.body.tools_inline === 1,
+  `${upload.body.prefix_tokens_est} tok, ${upload.body.tools_inline} inline tool`
+);
+
+const reupload = await http("POST", `/v1/admin/apps/${prefixApp.id}/context`, {
+  admin: prefixApp.secret_key,
+  body: { spec },
+});
+check(
+  "re-uploading identical bytes reuses the version instead of burning one",
+  reupload.body.version === upload.body.version && reupload.body.created === false,
+  `v${reupload.body.version}`
+);
+
+const active = await http("GET", `/v1/admin/apps/${prefixApp.id}/context`, { admin: prefixApp.secret_key });
+check(
+  "the active context is readable, with its packed hash",
+  active.body.active_version === upload.body.version &&
+    active.body.packed?.app_prefix_hash === upload.body.app_prefix_hash,
+  `v${active.body.active_version}`
+);
+
+// A new context is a new cache generation: the prefix hash must move.
+const afterToken = await session(prefixApp);
+const afterRun = await http("POST", "/v1/runs", {
+  token: afterToken,
+  body: { workflow: "chat", input: { message: "what is the capital of Portugal" } },
+});
+const afterDone = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${afterRun.body.run_id}`, { token: afterToken });
+    return d.body.run?.status === "completed" ? d.body.run : null;
+  },
+  { label: "post-context run" }
+);
+check(
+  "a new context version changes the prefix hash and the run records the version",
+  afterDone.app_prefix_hash !== coldDone.app_prefix_hash &&
+    afterDone.context_version === upload.body.version,
+  `v${afterDone.context_version} ${String(afterDone.app_prefix_hash).slice(0, 12)}`
+);
+
+// isolation: another app's secret must not read this app's context
+const intruder = await http("GET", `/v1/admin/apps/${prefixApp.id}/context`, { admin: nova.secret_key });
+check("one app's secret cannot read another app's context", intruder.status === 403, `status=${intruder.status}`);
+
+// ── 11. per-run budget: the ceiling is checked before a step, not after ─────
+const budgetToken = await session(prefixApp);
+const budgetRun = await http("POST", "/v1/runs", {
+  token: budgetToken,
+  body: {
+    workflow: "chat",
+    input: { message: "this must never be answered" },
+    budget: { max_cost_usd: 0 },
+  },
+});
+const budgetDone = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${budgetRun.body.run_id}`, { token: budgetToken });
+    const status = d.body.run?.status;
+    return status === "failed" || status === "completed" ? d.body.run : null;
+  },
+  { label: "budget run" }
+);
+check(
+  "a zero budget spends nothing and fails with budget_exceeded",
+  budgetDone.status === "failed" && /budget_exceeded/.test(String(budgetDone.error)) && budgetDone.cost_micros === 0,
+  `${budgetDone.status}, ${budgetDone.cost_micros}µ$ — ${String(budgetDone.error).slice(0, 48)}`
+);
 console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — stage-0 additions: ${results.length - failures}/${results.length} checks`);
 process.exit(failures === 0 ? 0 : 1);
+
