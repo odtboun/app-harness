@@ -204,7 +204,7 @@ after the first paying app exists.
 | 2 | Rust packager: canonical JSON, section order, `sha256({system, tools})` | `workflows/mod.rs:243 system_prompt()` returns a string | ~1–2 days |
 | 3 | Cache + prefix fields on the run and in `usage` | zero matches for `cache_read`, `prefix_hash`, `cached_tokens` in `crates/` | 1 migration + adapter plumbing, ~1 day |
 | 4 | Memory moves out of the system prompt into the user block | `workflows/chat.rs:78` concatenates memory **inside** the cached block | small diff, ~half a day |
-| 5 | Tool declarations read from the context; modes enforced; intent-before-effect | `apply_side_effect` exists; modes do not | ~2–3 days |
+| 5 | Tool declarations read from the context; modes enforced; intent-before-effect | `apply_side_effect` exists; modes do not, and `LlmRequest` has **no `tools` field** — this is new capability, not a port | ~8–12 days |
 | 6 | Per-run budget (`max_cost_usd`, `max_steps`) beside the existing quotas | `enforce_quota` is monthly/daily only | ~half a day |
 | 7 | Per-app provider credentials | `state.rs:18 llm: Arc<dyn Llm>` is process-wide; `route_model` picks a *model* only | see §8.1 — a product decision first |
 
@@ -313,11 +313,15 @@ must change the hash.
 | Stage | What changes | Infra delta | Engineering (est.) |
 |---|---|---|---|
 | 0 — now | items 1–4 | **$0** | ~4–6 days |
-| 1 — first paying customer | items 5–7 + conformance suite | **$0** (uses stage-1 host already planned) | ~5–8 days |
+| 1 — first paying customer | items 5–7 + conformance suite | **$0** (uses stage-1 host already planned) | ~2–3 weeks |
 | 2 — SLA | nothing in this document | — | — |
 | BYOC | nothing in this document | their bill | — |
 
-The honest summary: **this contract is free in infrastructure and roughly two engineer-weeks in time.**
+The honest summary: **items 1–4 are free in infrastructure and cheap in time (~a week), and they are what
+make the cache claim true. Item 5 is the expensive one** — the runtime has no tool calling at all today
+(`LlmRequest` carries no `tools`, the provider adapter ignores `tool_calls`), so it is new capability
+rather than a port. Everything after item 4 is a consequence of item 5.
+
 Its value is that it converts "we also have an OSS harness" into "the product runs the same loop the
 customer already ran locally", which is the only version of the open-core story that survives a
 technical buyer's questions.
