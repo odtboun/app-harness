@@ -1,0 +1,334 @@
+# Harness ↔ runtime contract — one loop, two implementations
+
+> **Status: proposed.** Subordinate to [`OFFERINGS_AND_STACK.md`](OFFERINGS_AND_STACK.md) for the compute
+> model and to [`APP_HARNESS_PLAN.md`](APP_HARNESS_PLAN.md) for the harness's own design. **Authoritative
+> for one thing:** the HTTP and artifact contract between `@leftspin/harness` (separate MIT repo,
+> `odtboun/leftspin-harness`) and this runtime. Where this document and the code disagree, one of them is
+> a bug — name it in a PR rather than picking a side in chat.
+>
+> Companions: [`EXECUTION_ENVIRONMENTS.md`](EXECUTION_ENVIRONMENTS.md) (three runtimes, A/B/C),
+> [`ARCHITECTURE.md`](ARCHITECTURE.md) (engine semantics), [`ARCHITECTURE_STAGES.md`](ARCHITECTURE_STAGES.md)
+> (stage topology), [`OSS_BOUNDARY.md`](OSS_BOUNDARY.md) (licence split).
+
+---
+
+## 0. The decision, in one paragraph
+
+The **harness is the spec and the loop**; this runtime is **one implementation of that spec** plus the
+four things a laptop cannot have — a journal that survives the machine, isolation you can prove,
+metering, and compute. Every level of the product runs the *same* loop on the *same* contract; the level
+is how much envelope a customer buys. The consequence is uncomfortable and it is the point of this
+document: **anywhere this repo re-implements the loop instead of implementing the contract is a fork to
+remove.** Three places do that today (§5). Two more are missing outright (§3, items 1–4).
+
+The contract has five parts, and none of them requires new infrastructure: a versioned **app context
+artifact**, a **packager whose output is a hash**, a **context-shaped run API**, **events and metrics
+that decompose cost**, and **tool declarations that carry a reconciliation mode**.
+
+---
+
+## 1. Where the seam is — and where it is not
+
+```
+  mobile app ──► ( pk_ → JWT ) ──► runtime A: /v1/runs ──► engine workers ──► journal
+                                       │                      │
+                                       │                      └─► tools (declared by the app context)
+                                       ▼
+                                  SSE /v1/runs/:id/events
+
+  @leftspin/harness ──► (L0) in the customer's own process, no runtime involved
+                    └─► (L1+) a *client* of runtime A: POST /v1/session → /v1/runs → SSE
+```
+
+**The harness is never in the request path, at any level.** That is not a preference; it follows from
+`EXECUTION_ENVIRONMENTS.md` §1: runtime A is a normal service holding DB connections, and putting a Node
+process between the phone and the engine would add a hop, a second failure domain and a second place
+where the prompt is assembled. The harness is (a) the OSS on-ramp, (b) the local eval/dev loop, (c) the
+reference implementation the Rust one is checked against.
+
+| Owned by the harness (the spec) | Owned by this runtime (the envelope) |
+|---|---|
+| what a run *is*: shape, budget, steps, terminal event | where a run lives: Postgres journal, leases, fencing |
+| prompt packaging rules + the prefix hash | storing the context artifact and which version ran |
+| tool declaration shape and the three modes | executing the tool with exactly-once accounting |
+| provider normalisation (usage, cache tokens) | provider credentials, quotas, metering, abuse limits |
+| local journal, evals, bench | cross-machine durability, isolation, scheduling, compute |
+
+---
+
+## 2. The contract
+
+### 2.1 App context as a versioned, immutable artifact
+
+Today an app's prompting is a mutable JSON blob (`apps.config`) plus three hardcoded workflow defaults.
+Replace that with an artifact the harness can produce and the runtime can execute:
+
+```jsonc
+// POST /v1/admin/apps/:id/contexts   (x-secret-key)
+{
+  "config_hash": "sha256 of the canonical file set",   // computed, not supplied
+  "files": {
+    "app.md": "---\nname: …\n---\n<prompt body>",       // raw, byte-normalised
+    "tools/search_flights.yaml": "description: …\nmode: idempotent\nschema: …",
+    "prompts/refund.md": "…",
+    "evals/smoke.jsonl": "…"
+  }
+}
+→ { "version": 7, "config_hash": "…" }
+```
+
+Storage: `app_contexts(app_id, version, config_hash, files jsonb)` with `apps.active_context_version`.
+Rules:
+
+- **Immutable.** A change is a new version. Rollback is a pointer move, not an edit — which is also the
+  rollback story for a bad prompt.
+- **The run records the version and the hash.** `runs.config_version` / `config_snapshot` already exist;
+  extend them to point at the artifact, don't add a second versioning scheme.
+- **`leftspin/` is the input format.** The CLI (`leftspin init --api …`) or a deploy step uploads the
+  directory; nothing human-authored is translated on the way in.
+
+Why this is the load-bearing piece: without it, "which prompt produced this cost" is unanswerable, the
+prefix cannot be cached by construction, and the OSS directory format has no path into the product.
+
+### 2.2 The packaged prefix (the packager is a spec, and it must be pure)
+
+Given `(context version, user block, input)` the runtime must produce, **server-side**:
+
+```jsonc
+{
+  "app_prefix": { "bytes": "…", "hash": "sha256", "tokens_est": 1531, "tools": [ … ] },
+  "user_block": { "bytes": "…", "hash": "sha256" } | null,
+  "tail": "…", "tail_hash": "sha256"
+}
+```
+
+Conventions, identical to `src/context/packager.ts` in the harness:
+
+1. Sections in fixed order: system prompt → tool catalogue (only catalogued tools) → policy → examples.
+2. Canonical JSON for every structured block: keys sorted, no insignificant whitespace, numbers unquoted.
+3. Byte normalisation: LF only, no trailing whitespace, no trailing newline on the assembled prefix.
+4. **Nothing volatile in the prefix** — no clock, no request id, no user id, no map order.
+5. Tool schemas are **not** pasted into the system text; they ride in the provider's native field, and
+   `app_prefix.hash = sha256(canonicalJson({ system, tools }))` so a schema edit invalidates the cache.
+6. Two breakpoints: `app_prefix` (shared by every user of the app) and `user_block` (frozen at run start,
+   built from `memories` + `users.meta`, never supplied by the client).
+
+> **Packaging is server-side, always.** A client-supplied prefix would let two clients with a stale copy
+> produce two cache entries for one app, and it would let an app inject whatever prompt it likes into a
+> run the operator is billed for. The client sends the tail; the runtime owns the prefix.
+
+**Which implementation is production:** the Rust one. The TypeScript one stays the reference and the
+local dev loop, and both are held to the same fixtures (§6). Two implementations is the cost of shipping
+an importable library; the fixtures are how the cost stays small.
+
+### 2.3 The run API
+
+```
+POST /v1/runs                       Authorization: Bearer <user JWT>
+{
+  "input": "…" | { … },
+  "shape": "extract|media|converse|plan|research|transact|ui|batch",   // default "converse"
+  "playbooks": ["refund"],                                            // allowlisted by the context
+  "budget": { "max_steps": 6, "max_cost_usd": 0.25 },
+  "idempotency_key": "…",                                             // already supported
+  "schedule_at": "…"                                                  // already supported
+}
+→ { "run_id": "…", "status": "queued", "app_prefix_hash": "…", "stream_url": "…" }
+```
+
+The client sends **only the tail**. The app prefix comes from the active context version; the user block
+is built server-side from `memories` + `users.meta` (both already exist) and frozen for the run. There is
+deliberately no `user_block` field in this request — accepting one would let a client choose its own
+cached prefix, which is the same mistake as accepting a client-supplied system prompt.
+
+`workflow` stays for one release as a compatibility shim that maps the three legacy names onto a context
+plus a shape; then it is deleted. Reason it cannot stay: a workflow enum can express three hardcoded
+prompts, and the harness can express nine shapes, declared tools, playbooks and budgets. Everything above
+"one chat prompt" is unreachable through it.
+
+### 2.4 What every run must report
+
+On the run resource (`GET /v1/runs/:id`) and as a terminal event, so a dashboard and the OSS README print
+the same table:
+
+```jsonc
+{
+  "status": "completed|failed|canceled|waiting",
+  "output": "…",
+  "usage": {
+    "tokens_in": 0, "tokens_out": 0,
+    "cache_read_tokens": 0, "cache_write_tokens": 0,
+    "cost_usd": 0,
+    "ttft_ms": 0
+  },
+  "app_prefix_hash": "…", "user_block_hash": "…", "prefix_tokens_est": 0,
+  "context_version": 7
+}
+```
+
+`cache_read_tokens` is not optional. It is the number the entire caching claim rests on, and today it does
+not exist anywhere in `crates/agentos/src` (§5.3).
+
+### 2.5 Tools: declaration carries the mode, the engine journals the intent
+
+The declaration lives with the app context (`tools/<name>.yaml`), so what the model sees and what the
+operator reviews are the same file. The handler lives in this repo (or in the harness, locally).
+
+| Mode | Meaning | Engine behaviour on resume |
+|---|---|---|
+| `idempotent` | running twice is harmless | re-executes |
+| `reconcilable` | the effect can be looked up by key | asks `reconcile(key)` before any re-execution |
+| `unreconcilable` | neither | the run **fails** (`tool_indeterminate`), it never guesses |
+
+The ordering rule is already implemented for side effects and must extend to tools:
+
+```
+journal intent (tool, args, idempotency_key) → execute → journal result → journal step
+```
+
+`workflows/mod.rs::apply_side_effect(kind, key, …)` is the right primitive and the right shape. What is
+missing is that the *key* is derived from `(run, step, tool, canonical args)` rather than from the
+provider's call id — a re-issued model call invents a new call id, and keying on it defeats the key.
+`src/loop/tools.ts::idempotencyKey` is the reference implementation; port it verbatim.
+
+---
+
+## 3. What must land in the MVP
+
+The MVP is L1 (§4): "just hosting the harness". Each row is here because it is cheap now and expensive
+after the first paying app exists.
+
+| # | Change | Anchor today | Cost (est.) |
+|---|---|---|---|
+| 1 | `app_contexts` table + `active_context_version`; run records the version | `api/runs.rs::CreateRun` inserts `config_version` + `config_snapshot` — extend | 1 migration + ~1 day |
+| 2 | Rust packager: canonical JSON, section order, `sha256({system, tools})` | `workflows/mod.rs:243 system_prompt()` returns a string | ~1–2 days |
+| 3 | Cache + prefix fields on the run and in `usage` | zero matches for `cache_read`, `prefix_hash`, `cached_tokens` in `crates/` | 1 migration + adapter plumbing, ~1 day |
+| 4 | Memory moves out of the system prompt into the user block | `workflows/chat.rs:78` concatenates memory **inside** the cached block | small diff, ~half a day |
+| 5 | Tool declarations read from the context; modes enforced; intent-before-effect | `apply_side_effect` exists; modes do not | ~2–3 days |
+| 6 | Per-run budget (`max_cost_usd`, `max_steps`) beside the existing quotas | `enforce_quota` is monthly/daily only | ~half a day |
+| 7 | Per-app provider credentials | `state.rs:18 llm: Arc<dyn Llm>` is process-wide; `route_model` picks a *model* only | see §8.1 — a product decision first |
+
+**Not in the MVP, and deliberately:** compute/sandbox (L3), schedules, multi-region, dashboards, a second
+journal. The seam for L3 should still exist as a stub — one tool named `compute` with backend `"disabled"`
+— because the credential-handle shape cannot be retrofitted.
+
+---
+
+## 4. The levels
+
+These are **product levels**, not a new taxonomy: each is a subset of runtime **A**, plus **C** at the top.
+See `EXECUTION_ENVIRONMENTS.md` §1 for A/B/C.
+
+| Level | What the customer buys | What runtime A must have | Trigger to promote |
+|---|---|---|---|
+| **L0 — library** | the loop, packager, evals on their laptop, their key, no account | nothing | already shipping |
+| **L1 — hosted run** | the same app, no ops: durable journal across deploys, per-user isolation, metered cost, the cache working | items 1–4, 6, 7; SSE replay (exists); quotas (exists) | first studio that will not self-host |
+| **L2 — durable orchestration** | multi-step tool loops with real side effects, approvals surviving app-close, schedules | item 5; approvals as journal steps; one receipt per fire | first app whose value is a *completed action*, not a reply |
+| **L3 — compute / workspace** | an agent operating a machine: browser, files, code | runtime **C** attaches as one `compute` tool with a backend + opaque credential handle; state pinned per run; the loop stays in A | first partner who needs "operate this site", not "answer this question" |
+
+Nothing above L1 changes the contract — that is the test of whether this document is right. If a level
+needs a new field in §2, that is a flag that the level is really a different product.
+
+---
+
+## 5. Corrections to what exists today
+
+1. **`POST /v1/runs` takes a workflow enum.** `api/runs.rs::CreateRun.workflow` validated against
+   `WORKFLOWS = ["chat", "studio_job", "subscription_audit"]`. Every new app shape would add a Rust
+   branch — the "special-case the user's own apps" trap this repo already warns about. `chat` and
+   `subscription_audit` should collapse into "run this app's context"; `studio_job` stays a workflow only
+   because media has provider-async semantics that genuinely differ.
+2. **Memory is concatenated inside the cached system prompt** (`workflows/chat.rs:78-86`). Every user's
+   prefix is therefore unique, and because memory is written mid-conversation, even the per-user prefix
+   changes between turns. The cross-user hit rate this product sells is currently ~0 — and invisible,
+   because of item 3.
+3. **No cache accounting exists.** `grep -rn "cache_read\|cache_hit\|prefix_hash\|cached_tokens"
+   crates/agentos/src` returns nothing. Cost per run is tracked (`cost_micros`); where the tokens came
+   from is not. A cost claim you cannot decompose is one you cannot defend to a buyer.
+4. **The provider is process-wide** (`state.rs:18`). Every app on a deployment shares one key and one
+   provider. That is fine for a single-tenant deployment and incompatible with L1 for more than one
+   customer. §8.1 decides it.
+
+---
+
+## 6. The conformance suite (the artifact that keeps "same harness" true)
+
+A directory of fixtures that both implementations must pass, in both CIs:
+
+```
+conformance/
+  cases/tools-and-policy/
+    context/                 app.md, tools/*.yaml, prompts/*.md
+    input.json               { input, playbooks, shape, budget }
+    expected/
+      prefix.bytes           exact bytes, byte-for-byte
+      prefix.sha256
+      user_block.sha256
+      events.jsonl           the event sequence with volatile fields blanked
+      journal.json           intents, results, step order, idempotency keys
+```
+
+Rules that make it useful rather than decorative:
+
+- **Byte equality**, not "contains". A prefix assertion that tolerates whitespace does not test caching.
+- **Event sequence with volatile fields removed** (ids, timings), so it pins semantics without brittleness.
+- **Journal ordering**, including the crash cases: kill after intent, after effect, after result — the four
+  windows in `leftspin-harness/ARCHITECTURE.md` §3.
+- **Cost arithmetic** from a fixed usage payload, so a pricing change shows up as a fixture diff.
+- Coverage over the shared subset only. The runtime is allowed to be more (approvals, artifacts, leases,
+  ledger); the suite must not force either side down to the other's feature set.
+
+First six cases worth writing: T1 extract (no tools), T3 converse (user block), T4 plan (2 tool rounds),
+T6 transact (unreconcilable + crash), O5 `load_tool` with 9 declared tools, and a prefix-edit case that
+must change the hash.
+
+---
+
+## 7. What this does not change
+
+- **No new infrastructure.** Everything in §3 is Postgres columns, one table, and pure functions. Stage 0
+  cost stays $0–20; no new service, no queue, no cache server, no sandbox.
+- **The engine's durability model.** Leases, fencing, `claim_run()`, RLS and the ledger are correct as
+  built; this contract sits on top of them.
+- **The licence split.** `OSS_BOUNDARY.md` covers this repo (Apache-2.0 adoption surface / BSL runtime).
+  The harness is a separate MIT repo, and that document now carries the row and reserves the word
+  "harness" for the package (see §8.2).
+
+---
+
+## 8. Open decisions
+
+| # | Decision | Options | Trigger that settles it |
+|---|---|---|---|
+| 1 | Per-app provider credentials | (a) our key, resold per token; (b) BYO key per app, encrypted with rotation; (c) both, per-plan | the first customer who asks "whose OpenAI bill is this?" — decide before L1 has two tenants |
+| 2 | Licence row for the harness repo | **Resolved.** `OSS_BOUNDARY.md` §3 now has the MIT row for `odtboun/leftspin-harness`, and "harness" is reserved for the package — its `scripts/` row no longer says "Dev/CI harness" | — |
+| 3 | How `leftspin/` reaches the runtime | upload at deploy (`leftspin init --api`, `POST /v1/admin/apps/:id/contexts`), or the runtime pulls from the customer's git | the first customer with a busy prompt-editing loop |
+| 4 | Does `studio_job` stay a workflow | keep (provider-async media semantics), or express it as a context + a `generate_media` tool | after item 5 lands and one media app runs the context path |
+| 5 | Where `reconcile()` lives for L2 | app-side (the customer implements it, as in the harness) or operator-side per tool kind | the first `unreconcilable` tool in a paying app |
+
+---
+
+## 9. Cost per stage
+
+| Stage | What changes | Infra delta | Engineering (est.) |
+|---|---|---|---|
+| 0 — now | items 1–4 | **$0** | ~4–6 days |
+| 1 — first paying customer | items 5–7 + conformance suite | **$0** (uses stage-1 host already planned) | ~5–8 days |
+| 2 — SLA | nothing in this document | — | — |
+| BYOC | nothing in this document | their bill | — |
+
+The honest summary: **this contract is free in infrastructure and roughly two engineer-weeks in time.**
+Its value is that it converts "we also have an OSS harness" into "the product runs the same loop the
+customer already ran locally", which is the only version of the open-core story that survives a
+technical buyer's questions.
+
+---
+
+## References
+
+- `leftspin-harness/ARCHITECTURE.md` — the loop, the write ordering, the four crash windows, deviations
+  from `APP_HARNESS_PLAN.md`.
+- `leftspin-harness/src/context/packager.ts` — the reference packager (§2.2 is a description of it).
+- `leftspin-harness/src/loop/tools.ts` — idempotency key and the three modes (§2.5).
+- `leftspin-harness/src/remote/client.ts` — the client side of §2.3/§2.4, and `mapEvent` as the escape
+  hatch when the runtime's event vocabulary changes.

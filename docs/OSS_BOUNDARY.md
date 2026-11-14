@@ -56,7 +56,7 @@ accurate phrase.
 | `crates/agentos/migrations/` | BSL 1.1 | The schema is the runtime's data model (journal, ledger, RLS). Ships under the runtime license, not the Apache grant — it is the shape of the paid thing. |
 | `compose.yaml` | BSL 1.1 | A deployable topology of the licensed work, not a generic dev convenience. |
 | `Dockerfile` | BSL 1.1 | Builds the runtime image; the image is what a production deployment runs. |
-| `scripts/` | BSL 1.1 | Dev/CI harness that boots and drives the runtime (`dev.sh`, `worker.sh`, `ci.sh`, `leftspin`). Free to use locally under the Additional Use Grant. |
+| `scripts/` | BSL 1.1 | Dev/CI scripts that boot and drive the runtime (`dev.sh`, `worker.sh`, `ci.sh`, `leftspin`). Free to use locally under the Additional Use Grant. |
 | `Makefile` | BSL 1.1 | The single entrypoint that builds and runs the licensed work (`make dev`, `make e2e`). |
 | `infra/`, `.github/` | BSL 1.1 | Placeholder for deployment IaC and CI config — deployment infrastructure for the runtime. |
 | `LICENSE` (root) | BSL 1.1 text | The default for anything not listed as Apache-2.0 above. |
@@ -65,6 +65,25 @@ accurate phrase.
 Rule of thumb for anything added later: **if a customer would put it in their app, their build, or
 their reading list, Apache-2.0; if it is how we run the service, BSL.** New `examples/` directories
 follow the SDK. New service code under `crates/` follows the runtime.
+
+### The harness is a separate artefact, and it is MIT
+
+`@leftspin/harness` does not live in this repo and is not covered by either licence above. It is
+`odtboun/leftspin-harness`, **MIT**, and that is deliberate: the OSS boundary in this document exists to
+reserve *running the service commercially*, and the harness never runs a service. It is a library a
+customer imports into their own process, with no account, no runtime and no network requirement — the
+same category as the SDKs, so MIT rather than Apache-2.0 costs nothing and removes one legal review from
+the adoption path.
+
+| Artefact | Repo | Licence | Why |
+|---|---|---|---|
+| `@leftspin/harness` (library + CLI) | `odtboun/leftspin-harness` | **MIT** | imported into a customer's backend; maximal adoption, no service surface |
+| Runtime (`crates/`, images, migrations) | this repo | BSL 1.1 → Apache-2.0 on the Change Date | this *is* the paid deployment |
+| SDKs, demo app, docs, `e2e/` | this repo | Apache-2.0 | what a customer embeds and reads |
+
+The contract between the two repos is not a licence question: it is
+[`HARNESS_RUNTIME_CONTRACT.md`](HARNESS_RUNTIME_CONTRACT.md). Note that "harness" now means one thing —
+the `@leftspin/harness` package — so this document no longer uses the word for `scripts/`.
 
 ## 4. What a customer may do today, without paying or asking
 
