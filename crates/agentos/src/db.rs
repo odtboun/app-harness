@@ -51,12 +51,19 @@ pub async fn connect(url: &str) -> anyhow::Result<PgPool> {
 
 pub async fn migrate(pool: &PgPool, app_password: Option<&str>) -> anyhow::Result<()> {
     // Ordered, idempotent DDL. Applied as the admin role (role creation + grants).
+    //
+    // NOTE: this list is explicit and there is no applied-migrations table — every
+    // file is replayed on every run. A new migration therefore needs two things: the
+    // file, and a line here. Forgetting the line looks like success ("migrations
+    // applied") while the schema is unchanged, which is exactly the failure this
+    // comment exists to prevent.
     for sql in [
         include_str!("../migrations/0001_init.sql"),
         include_str!("../migrations/0002_roles.sql"),
         include_str!("../migrations/0003_signals.sql"),
         include_str!("../migrations/0004_workbench.sql"),
         include_str!("../migrations/0005_stage0.sql"),
+        include_str!("../migrations/0006_harness_contract.sql"),
     ] {
         sqlx::raw_sql(sql).execute(pool).await?;
     }

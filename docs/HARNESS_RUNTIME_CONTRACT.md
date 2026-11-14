@@ -198,15 +198,15 @@ provider's call id — a re-issued model call invents a new call id, and keying 
 The MVP is L1 (§4): "just hosting the harness". Each row is here because it is cheap now and expensive
 after the first paying app exists.
 
-| # | Change | Anchor today | Cost (est.) |
-|---|---|---|---|
-| 1 | `app_contexts` table + `active_context_version`; run records the version | `api/runs.rs::CreateRun` inserts `config_version` + `config_snapshot` — extend | 1 migration + ~1 day |
-| 2 | Rust packager: canonical JSON, section order, `sha256({system, tools})` | `workflows/mod.rs:243 system_prompt()` returns a string | ~1–2 days |
-| 3 | Cache + prefix fields on the run and in `usage` | zero matches for `cache_read`, `prefix_hash`, `cached_tokens` in `crates/` | 1 migration + adapter plumbing, ~1 day |
-| 4 | Memory moves out of the system prompt into the user block | `workflows/chat.rs:78` concatenates memory **inside** the cached block | small diff, ~half a day |
-| 5 | Tool declarations read from the context; modes enforced; intent-before-effect | `apply_side_effect` exists; modes do not, and `LlmRequest` has **no `tools` field** — this is new capability, not a port | ~8–12 days |
-| 6 | Per-run budget (`max_cost_usd`, `max_steps`) beside the existing quotas | `enforce_quota` is monthly/daily only | ~half a day |
-| 7 | Per-app provider credentials | `state.rs:18 llm: Arc<dyn Llm>` is process-wide; `route_model` picks a *model* only | see §8.1 — a product decision first |
+| # | Change | Anchor today | Cost (est.) | State |
+|---|---|---|---|---|
+| 1 | `app_contexts` table + `active_context_version`; run records the version | `api/runs.rs::CreateRun` inserts `config_version` + `config_snapshot` — extend | 1 migration + ~1 day | **landed** — `migrations/0006_harness_contract.sql`; `POST/GET /v1/admin/apps/{id}/context` |
+| 2 | Rust packager: canonical JSON, section order, `sha256({system, tools})` | `workflows/mod.rs:243 system_prompt()` returns a string | ~1–2 days | **landed** — `crates/agentos/src/prompt.rs`; byte-identical to the TS packager (§6, case 1) |
+| 3 | Cache + prefix fields on the run and in `usage` | zero matches for `cache_read`, `prefix_hash`, `cached_tokens` in `crates/` | 1 migration + adapter plumbing, ~1 day | **landed** — `runs.cache_read_tokens` / `cache_write_tokens`, `usage_records` too; OpenRouter reads `prompt_tokens_details.cached_tokens` and subtracts |
+| 4 | Memory moves out of the system prompt into the user block | `workflows/chat.rs:78` concatenates memory **inside** the cached block | small diff, ~half a day | **landed** — system = app prefix only; memory + `users.meta` become a second system segment |
+| 5 | Tool declarations read from the context; modes enforced; intent-before-effect | `apply_side_effect` exists; modes do not, and `LlmRequest` has **no `tools` field** — this is new capability, not a port | ~8–12 days | **not started** |
+| 6 | Per-run budget (`max_cost_usd`, `max_steps`) beside the existing quotas | `enforce_quota` is monthly/daily only | ~half a day | **landed (money only)** — `max_cost_usd` checked before every step; `max_steps` still absent |
+| 7 | Per-app provider credentials | `state.rs:18 llm: Arc<dyn Llm>` is process-wide; `route_model` picks a *model* only | see §8.1 — a product decision first | **blocked on §8.1** |
 
 **Not in the MVP, and deliberately:** compute/sandbox (L3), schedules, multi-region, dashboards, a second
 journal. The seam for L3 should still exist as a stub — one tool named `compute` with backend `"disabled"`
@@ -282,6 +282,14 @@ First six cases worth writing: T1 extract (no tools), T3 converse (user block), 
 T6 transact (unreconcilable + crash), O5 `load_tool` with 9 declared tools, and a prefix-edit case that
 must change the hash.
 
+**Case 1 is already real, without the fixture directory.** `leftspin push` (harness) loads
+`leftspin/`, normalises it and posts the spec; the runtime packs it independently in
+`crates/agentos/src/prompt.rs`. On the `wander` fixture both sides report prefix
+`9af73a0f14e6762af6647f4e7631b24544a330c4b6f0569e37aca705bd226931` and 297 estimated tokens, and the
+run records that same hash. Two independent implementations of the same rules, one hash — which is the
+only useful meaning of "the same harness". The fixture directory still adds the event sequence and the
+journal ordering; those are not covered yet.
+
 ---
 
 ## 7. What this does not change
@@ -302,7 +310,7 @@ must change the hash.
 |---|---|---|---|
 | 1 | Per-app provider credentials | (a) our key, resold per token; (b) BYO key per app, encrypted with rotation; (c) both, per-plan | the first customer who asks "whose OpenAI bill is this?" — decide before L1 has two tenants |
 | 2 | Licence row for the harness repo | **Resolved.** `OSS_BOUNDARY.md` §3 now has the MIT row for `odtboun/leftspin-harness`, and "harness" is reserved for the package — its `scripts/` row no longer says "Dev/CI harness" | — |
-| 3 | How `leftspin/` reaches the runtime | upload at deploy (`leftspin init --api`, `POST /v1/admin/apps/:id/contexts`), or the runtime pulls from the customer's git | the first customer with a busy prompt-editing loop |
+| 3 | How `leftspin/` reaches the runtime | **Resolved for push:** `leftspin push --api <url> --app <id> --secret-key sk_…` parses the directory and posts normalised JSON to `POST /v1/admin/apps/:id/context`; the runtime never parses YAML. Pull-from-git remains future work | — |
 | 4 | Does `studio_job` stay a workflow | keep (provider-async media semantics), or express it as a context + a `generate_media` tool | after item 5 lands and one media app runs the context path |
 | 5 | Where `reconcile()` lives for L2 | app-side (the customer implements it, as in the harness) or operator-side per tool kind | the first `unreconcilable` tool in a paying app |
 

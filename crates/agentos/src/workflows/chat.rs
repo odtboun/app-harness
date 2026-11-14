@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 use crate::engine::RunCtx;
 use crate::providers::llm::Msg;
-use crate::workflows::{app_config, load_memory, request, route_model, save_memory, system_prompt};
+use crate::workflows::{app_config, load_memory, request, route_model, save_memory};
 use crate::AppError;
 
 const DEFAULT_PROMPT: &str = "You are the assistant inside a mobile app. Be concise, warm, and concrete. \
@@ -68,21 +68,46 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     )
     .await;
 
-    let memory_context = memory
-        .iter()
-        .map(|(k, v)| format!("- {k}: {v}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let system = format!(
-        "{}\n\nWhat you remember about this user:\n{}",
-        system_prompt(&app_cfg, DEFAULT_PROMPT),
-        if memory_context.is_empty() {
-            "(nothing yet)".to_string()
-        } else {
-            memory_context
-        }
-    );
+    // ── prompt packaging ────────────────────────────────────────────────────
+    // Exactly one place assembles the prompt (docs/HARNESS_RUNTIME_CONTRACT.md
+    // §2.2). The app prefix is identical for every user of this app; the per-user
+    // block is the second breakpoint and never touches the prefix. Memory used to
+    // be concatenated into the system prompt, which made every user's prefix
+    // unique and every cache miss invisible.
+    let packed = ctx
+        .step("prompt.pack", |io| {
+            let app_cfg = app_cfg.clone();
+            let memory = memory.clone();
+            async move {
+                let user_meta: Value = match io.tenant.require_user_id() {
+                    Ok(user_id) => sqlx::query_scalar("select meta from users where id = $1")
+                        .bind(user_id)
+                        .fetch_optional(&io.pool)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| json!({})),
+                    Err(_) => json!({}),
+                };
+                let context = crate::prompt::load_context(&io, DEFAULT_PROMPT, &app_cfg).await;
+                let prefix = crate::prompt::app_prefix(&context)
+                    .map_err(|e| AppError::Other(anyhow::anyhow!("app context: {e}")))?;
+                let block = crate::prompt::user_block(&user_meta, &memory);
+                let user_block_hash = crate::prompt::sha256_hex(&block);
+                crate::prompt::note_run_prefix(&io, context.version, &prefix, &user_block_hash)
+                    .await?;
+                Ok::<_, AppError>(crate::prompt::PackedRun {
+                    prefix: prefix.bytes,
+                    block,
+                    prefix_hash: prefix.hash,
+                    user_block_hash,
+                    prefix_tokens_est: prefix.tokens_est,
+                    context_version: context.version,
+                    legacy: context.legacy,
+                })
+            }
+        })
+        .await?;
 
     let mut history = Vec::new();
     for (key, value) in memory.iter().take(6).rev() {
@@ -93,7 +118,11 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         }
     }
 
-    let mut messages = vec![Msg::system(system)];
+    // Two system messages: the shared app prefix, then the frozen per-user block.
+    let mut messages = vec![Msg::system(packed.prefix.clone())];
+    if !packed.block.is_empty() {
+        messages.push(Msg::system(packed.block.clone()));
+    }
     messages.extend(history);
     messages.push(Msg::user(message.clone()));
 
@@ -125,6 +154,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         .await?;
 
     ctx.invoice(output.cost_micros, output.tokens_in, output.tokens_out);
+    ctx.invoice_cached(output.cache_read_tokens, output.cache_write_tokens);
 
     ctx.step("memory.write", |io| {
         let message = message.clone();
@@ -158,9 +188,15 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         "json": parsed,
         "model": output.model,
         "provider": output.provider,
+        "app_prefix_hash": packed.prefix_hash,
+        "user_block_hash": packed.user_block_hash,
+        "context_version": packed.context_version,
         "usage": {
             "tokens_in": output.tokens_in,
             "tokens_out": output.tokens_out,
+            "cache_read_tokens": output.cache_read_tokens,
+            "cache_write_tokens": output.cache_write_tokens,
+            "prefix_tokens_est": packed.prefix_tokens_est,
             "cost_micros": output.cost_micros,
         }
     }))

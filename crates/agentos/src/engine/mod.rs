@@ -127,6 +127,10 @@ pub struct RunCtx {
     pub cost_micros: i64,
     pub tokens_in: i64,
     pub tokens_out: i64,
+    /// Provider-prefix-cache reads/writes for this attempt. Disjoint from
+    /// `tokens_in` — see the note on `LlmOutput`.
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
     pub cancel_after: Option<i32>,
 }
 
@@ -157,6 +161,14 @@ impl RunCtx {
         self.tokens_out += tokens_out;
     }
 
+    /// Cached input tokens are not part of `tokens_in`, so they are invoiced
+    /// separately: cost is already discounted by the provider adapter, and the counts
+    /// are what make the caching claim measurable after the fact.
+    pub fn invoice_cached(&mut self, cache_read: i64, cache_write: i64) {
+        self.cache_read_tokens += cache_read;
+        self.cache_write_tokens += cache_write;
+    }
+
     /// Journaled step. If the step already completed in a previous attempt, its
     /// recorded result is returned and the body never runs (no repeated side effect).
     pub async fn step<T, F, Fut>(&mut self, name: &str, body: F) -> Result<T, AppError>
@@ -175,6 +187,11 @@ impl RunCtx {
             }
         }
         self.assert_not_canceled().await?;
+        // Budget-first, as the harness does: the ceiling is checked before a step
+        // body runs, so a run stops at the boundary rather than after the spend. The
+        // last step may still exceed it by its own cost — the same bound the harness
+        // has, and the reason this is a guard rail rather than a guarantee.
+        self.assert_budget()?;
         let attempt = self.steps.get(name).map(|s| s.attempt + 1).unwrap_or(1);
         self.mark_step_started(name, attempt).await?;
         self.emit("step.started", json!({ "step": name, "attempt": attempt }))
@@ -409,6 +426,31 @@ impl RunCtx {
         ))
     }
 
+    /// The per-run money ceiling: `input.budget.max_cost_usd`, in integer micro-USD
+    /// so a comparison is exact. Absent means no ceiling; the existing monthly/daily
+    /// quotas still apply either way.
+    fn assert_budget(&self) -> Result<(), AppError> {
+        let Some(usd) = self
+            .run
+            .input
+            .pointer("/budget/max_cost_usd")
+            .and_then(|v| v.as_f64())
+        else {
+            return Ok(());
+        };
+        let ceiling = (usd * 1_000_000.0).round() as i64;
+        // `>=`, not `>`: a ceiling of zero must spend zero, and a run that has reached
+        // its ceiling must not start another step. This is why the check is "reached"
+        // and not "exceeded".
+        if self.cost_micros >= ceiling {
+            return Err(AppError::QuotaExceeded(format!(
+                "budget_exceeded: this run has spent {}µ$ of its {}µ$ ceiling",
+                self.cost_micros, ceiling
+            )));
+        }
+        Ok(())
+    }
+
     pub async fn assert_not_canceled(&self) -> Result<(), AppError> {
         // scoped read: an unscoped query is filtered by RLS and would always look "not canceled"
         let mut tx = db::begin(&self.pool, &self.tenant).await?;
@@ -474,6 +516,8 @@ pub async fn load_ctx(state: &AppState, run: RunRow) -> Result<RunCtx, AppError>
         cost_micros: 0,
         tokens_in: 0,
         tokens_out: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
         cancel_after: None,
     })
 }

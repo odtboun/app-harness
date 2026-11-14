@@ -122,6 +122,8 @@ async fn execute(
             let cost = ctx.cost_micros;
             let tokens_in = ctx.tokens_in;
             let tokens_out = ctx.tokens_out;
+            let cache_read = ctx.cache_read_tokens;
+            let cache_write = ctx.cache_write_tokens;
 
             let mut tx = db::begin(&state.pool, &tenant).await?;
             let updated = sqlx::query(
@@ -129,7 +131,9 @@ async fn execute(
                     updated_at = now(), lease_owner = null, lease_expires_at = null,
                     wake_at = null, waiting_on = null,
                     cost_micros = cost_micros + $4, tokens_in = tokens_in + $5,
-                    tokens_out = tokens_out + $6, error = null
+                    tokens_out = tokens_out + $6, error = null,
+                    cache_read_tokens = cache_read_tokens + $8,
+                    cache_write_tokens = cache_write_tokens + $9
                  where id = $1 and lease_owner = $2 and lease_epoch = $7 and status = 'running'",
             )
             .bind(run_id)
@@ -139,6 +143,8 @@ async fn execute(
             .bind(tokens_in)
             .bind(tokens_out)
             .bind(epoch)
+            .bind(cache_read)
+            .bind(cache_write)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -255,11 +261,12 @@ async fn execute(
 async fn meter(state: &AppState, tenant: &Tenant, run_id: Uuid) -> Result<(), AppError> {
     let user_id = tenant.require_user_id()?;
     let mut tx = db::begin(&state.pool, tenant).await?;
-    let (cost, tokens_in, tokens_out): (i64, i32, i32) =
-        sqlx::query_as("select cost_micros, tokens_in, tokens_out from runs where id = $1")
-            .bind(run_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (cost, tokens_in, tokens_out, cache_read): (i64, i32, i32, i64) = sqlx::query_as(
+        "select cost_micros, tokens_in, tokens_out, cache_read_tokens from runs where id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&mut *tx)
+    .await?;
     sqlx::query(
         "insert into usage_records (app_id, user_id, run_id, kind, quantity, unit, cost_micros)
          values ($1,$2,$3,'run',1,'run',$4)",
@@ -272,13 +279,15 @@ async fn meter(state: &AppState, tenant: &Tenant, run_id: Uuid) -> Result<(), Ap
     .await?;
     if tokens_out > 0 {
         sqlx::query(
-            "insert into usage_records (app_id, user_id, run_id, kind, quantity, unit, cost_micros)
-             values ($1,$2,$3,'llm',$4,'tokens',0)",
+            "insert into usage_records
+               (app_id, user_id, run_id, kind, quantity, unit, cost_micros, cache_read_tokens)
+             values ($1,$2,$3,'llm',$4,'tokens',0,$5)",
         )
         .bind(tenant.app_id)
         .bind(user_id)
         .bind(run_id)
         .bind((tokens_in + tokens_out) as f64)
+        .bind(cache_read)
         .execute(&mut *tx)
         .await?;
     }

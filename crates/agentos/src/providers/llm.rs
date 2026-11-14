@@ -47,6 +47,10 @@ pub struct LlmRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmOutput {
     pub text: String,
+    /// Input tokens **excluding** the cached ones. Providers disagree about whether
+    /// `prompt_tokens` includes cached tokens (OpenAI: it does), so the adapter
+    /// normalises: `tokens_in`, `cache_read_tokens` and `cache_write_tokens` are
+    /// disjoint. Getting this wrong double-charges every cached request.
     pub tokens_in: i64,
     pub tokens_out: i64,
     pub cost_micros: i64,
@@ -55,6 +59,12 @@ pub struct LlmOutput {
     /// True when the answer came from the exact-response cache (cost is zero).
     #[serde(default)]
     pub cached: bool,
+    /// Input tokens served from the provider's prefix cache.
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    /// Input tokens written into the provider's cache (Anthropic-style providers).
+    #[serde(default)]
+    pub cache_write_tokens: i64,
 }
 
 pub type DeltaSink = Arc<dyn Fn(&str) + Send + Sync>;
@@ -140,6 +150,7 @@ impl Llm for OpenRouter {
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
         let mut text = String::new();
+        let mut cache_read: i64 = 0;
         let (mut tokens_in, mut tokens_out) = (0i64, 0i64);
 
         while let Some(chunk) = stream.next().await {
@@ -158,10 +169,18 @@ impl Llm for OpenRouter {
                         continue;
                     };
                     if let Some(usage) = v.get("usage").filter(|u| !u.is_null()) {
-                        tokens_in = usage
+                        let prompt = usage
                             .get("prompt_tokens")
                             .and_then(|t| t.as_i64())
                             .unwrap_or(tokens_in);
+                        let cached = usage
+                            .pointer("/prompt_tokens_details/cached_tokens")
+                            .and_then(|t| t.as_i64())
+                            .unwrap_or(0);
+                        // `prompt_tokens` includes the cached ones; the three counts
+                        // this runtime bills on are disjoint, so subtract.
+                        cache_read = cached.max(0);
+                        tokens_in = (prompt - cache_read).max(0);
                         tokens_out = usage
                             .get("completion_tokens")
                             .and_then(|t| t.as_i64())
@@ -188,6 +207,8 @@ impl Llm for OpenRouter {
             model: req.model,
             provider: "openrouter".into(),
             cached: false,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: 0,
         })
     }
 
@@ -207,11 +228,17 @@ pub fn cost_micros(cfg: &Config, tokens_in: i64, tokens_out: i64) -> i64 {
 /// live provider, so the whole platform is demoable with zero API keys.
 pub struct MockLlm {
     cfg: Config,
+    /// The previous request's system prefix, so the mock can simulate a provider
+    /// prefix cache instead of always reporting zero.
+    last_prefix: std::sync::Mutex<Option<String>>,
 }
 
 impl MockLlm {
     pub fn new(cfg: Config) -> Self {
-        Self { cfg }
+        Self {
+            cfg,
+            last_prefix: std::sync::Mutex::new(None),
+        }
     }
 }
 
@@ -323,16 +350,43 @@ impl Llm for MockLlm {
             rest = tail;
             tokio::time::sleep(Duration::from_millis(11)).await;
         }
-        let tokens_in = (req.messages.iter().map(|m| m.content.len()).sum::<usize>() / 4) as i64;
-        let tokens_out = (text.len() / 4) as i64;
+        let tokens_in = req
+            .messages
+            .iter()
+            .map(|m| i64::from(crate::prompt::estimate_tokens(&m.content)))
+            .sum::<i64>();
+        let tokens_out = i64::from(crate::prompt::estimate_tokens(&text));
+
+        // Simulate the provider's prefix cache the way a real one behaves: the cache
+        // key is the *leading* system segment (the app prefix), not the whole message
+        // array — every user of an app shares that prefix and its cost. Without this
+        // the offline suite cannot assert the one number the caching claim rests on.
+        let prefix = req
+            .messages
+            .first()
+            .filter(|m| m.role == "system")
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        let prefix_read = i64::from(crate::prompt::estimate_tokens(&prefix));
+        let prefix_hit = {
+            let mut last = self.last_prefix.lock().expect("mock prefix lock");
+            let hit = last.as_deref() == Some(prefix.as_str());
+            *last = Some(prefix);
+            hit
+        };
+        let cache_read = if prefix_hit { prefix_read } else { 0 };
+        let uncached_in = (tokens_in - cache_read).max(0);
+
         Ok(LlmOutput {
-            cost_micros: cost_micros(&self.cfg, tokens_in, tokens_out),
+            cost_micros: cost_micros(&self.cfg, uncached_in, tokens_out),
             text,
-            tokens_in,
+            tokens_in: uncached_in,
             tokens_out,
             model: req.model,
             provider: "mock".into(),
             cached: false,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: 0,
         })
     }
 
