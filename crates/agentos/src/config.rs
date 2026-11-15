@@ -49,8 +49,20 @@ pub struct MediaConfig {
     pub provider: String, // mock | fal
     pub api_key: String,
     pub base_url: String,
+    /// Text→image. `media.video_model` / `tts_model` / `stt_model` sit beside it because
+    /// each modality is a different vendor model — a single id cannot serve four
+    /// operations, and inventing defaults for the other three would 404 in production.
+    /// Empty means "this deployment does not do that modality": callers fail closed with
+    /// `media_unsupported` instead of calling a model that does not exist.
     pub model: String,
+    pub video_model: String,
+    pub tts_model: String,
+    pub stt_model: String,
     pub price_micros_per_image: i64,
+    /// The units are the ones providers bill in (MEDIA.md §8).
+    pub price_micros_per_second: i64,
+    pub price_micros_per_minute: i64,
+    pub price_micros_per_kchar: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -112,9 +124,21 @@ impl Config {
                 api_key: var("FAL_KEY", ""),
                 base_url: var("FAL_BASE_URL", "https://queue.fal.run"),
                 model: var("FAL_MODEL", "fal-ai/flux/schnell"),
+                video_model: var("FAL_VIDEO_MODEL", ""),
+                tts_model: var("FAL_TTS_MODEL", ""),
+                stt_model: var("FAL_STT_MODEL", ""),
                 price_micros_per_image: var("FAL_PRICE_MICROS_PER_IMAGE", "3000")
                     .parse()
                     .unwrap_or(3_000),
+                price_micros_per_second: var("FAL_PRICE_MICROS_PER_SECOND", "40000")
+                    .parse()
+                    .unwrap_or(40_000),
+                price_micros_per_minute: var("FAL_PRICE_MICROS_PER_MINUTE", "6000")
+                    .parse()
+                    .unwrap_or(6_000),
+                price_micros_per_kchar: var("FAL_PRICE_MICROS_PER_KCHAR", "15000")
+                    .parse()
+                    .unwrap_or(15_000),
             },
             s3: S3Config {
                 endpoint: s3_endpoint,
@@ -142,5 +166,62 @@ impl Config {
 
     pub fn media_is_live(&self) -> bool {
         self.media.provider == "fal" && !self.media.api_key.is_empty()
+    }
+}
+
+/// A fixed configuration for unit tests: no environment, no keys, no network. Prices
+/// are the example prices in `MEDIA.md` §8 so cost assertions read as arithmetic.
+#[cfg(test)]
+pub fn test_config() -> Config {
+    Config {
+        env_name: "dev".into(),
+        app_db_password: None,
+        database_url: "postgres://localhost/agentos".into(),
+        bind_addr: "127.0.0.1:0".into(),
+        public_base_url: "http://localhost:8080".into(),
+        jwt_secret: "test".into(),
+        admin_key: "test".into(),
+        artifact_signing_secret: "test".into(),
+        worker_concurrency: 1,
+        lease_seconds: 20,
+        allow_chaos: false,
+        worker_id: "test-worker".into(),
+        llm: LlmConfig {
+            provider: "mock".into(),
+            api_key: String::new(),
+            base_url: "http://localhost:1".into(),
+            default_model: "mock".into(),
+            cheap_model: "mock".into(),
+            price_in_micros_per_mtok: 250_000,
+            price_out_micros_per_mtok: 1_250_000,
+        },
+        media: MediaConfig {
+            provider: "mock".into(),
+            api_key: String::new(),
+            base_url: "http://localhost:1".into(),
+            model: "fal-ai/flux/schnell".into(),
+            video_model: String::new(),
+            tts_model: String::new(),
+            stt_model: String::new(),
+            price_micros_per_image: 3_000,
+            price_micros_per_second: 40_000,
+            price_micros_per_minute: 6_000,
+            price_micros_per_kchar: 15_000,
+        },
+        s3: S3Config {
+            endpoint: None,
+            bucket: "test".into(),
+            access_key: "test".into(),
+            secret_key: "test".into(),
+            region: "us-east-1".into(),
+        },
+        signal_webhook: None,
+        run_webhook: None,
+        llm_cache: "exact".into(),
+        push: PushConfig {
+            provider: "log".into(),
+            expo_url: "http://localhost:1".into(),
+        },
+        data_dir: "./.data".into(),
     }
 }

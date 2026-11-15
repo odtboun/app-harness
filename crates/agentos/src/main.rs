@@ -306,7 +306,7 @@ async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()>
 /// This is the difference between "the code compiles" and "the key works".
 async fn probe_providers(cfg: &agentos::config::Config) {
     use agentos::providers::llm::{Llm, LlmRequest, Msg};
-    use agentos::providers::media::{Media, MediaRequest};
+    use agentos::providers::media::{ImageRequest, Media, SpeechRequest};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -323,6 +323,7 @@ async fn probe_providers(cfg: &agentos::config::Config) {
             max_tokens: 8,
             json_mode: false,
             task: "probe".into(),
+            attachments: Vec::new(),
         };
         let started = Instant::now();
         match provider.complete(req, Arc::new(|_| {})).await {
@@ -344,7 +345,12 @@ async fn probe_providers(cfg: &agentos::config::Config) {
         return;
     }
     let provider = agentos::providers::media::Fal::new(cfg.clone());
-    let req = MediaRequest {
+    let caps = provider.capabilities();
+    println!(
+        "  media caps    image={} video={} transcribe={} speech={}",
+        caps.image, caps.video, caps.transcribe, caps.speech
+    );
+    let req = ImageRequest {
         prompt: "a single red apple on a plain white background".into(),
         negative_prompt: None,
         count: 1,
@@ -352,6 +358,7 @@ async fn probe_providers(cfg: &agentos::config::Config) {
         height: 512,
         seed: 42,
         variant: 0,
+        reference: None,
     };
     let started = Instant::now();
     let progress: agentos::providers::media::ProgressSink = Arc::new(|pct, note| {
@@ -359,7 +366,7 @@ async fn probe_providers(cfg: &agentos::config::Config) {
             eprintln!("    media {pct}% {note}");
         }
     });
-    match provider.generate(req, progress).await {
+    match provider.generate_image(req, progress).await {
         Ok(images) => {
             let first = images.first();
             println!(
@@ -371,6 +378,32 @@ async fn probe_providers(cfg: &agentos::config::Config) {
             );
         }
         Err(err) => println!("  media         FAILED: {err}"),
+    }
+    // Each modality is its own configured model id (nothing is invented here): an
+    // unconfigured one is reported as such instead of failing at the provider.
+    if caps.speech {
+        match provider
+            .speak(SpeechRequest {
+                text: "agentos doctor".into(),
+                voice: None,
+            })
+            .await
+        {
+            Ok(audio) => println!(
+                "  media tts     ok  model={} {} bytes",
+                audio.model,
+                audio.bytes.len()
+            ),
+            Err(err) => println!("  media tts     FAILED: {err}"),
+        }
+    } else {
+        println!("  media tts     not configured (FAL_TTS_MODEL)");
+    }
+    if !caps.video {
+        println!("  media video   not configured (FAL_VIDEO_MODEL)");
+    }
+    if !caps.transcribe {
+        println!("  media stt     not configured (FAL_STT_MODEL)");
     }
 }
 

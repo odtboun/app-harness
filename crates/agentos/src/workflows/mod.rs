@@ -5,12 +5,44 @@ use crate::auth::sign_artifact;
 use crate::db::{self, Tenant};
 use crate::engine::{RunCtx, StepIo};
 use crate::providers::llm::{LlmRequest, Msg};
-use crate::providers::media::MediaRequest;
+use crate::providers::media::ImageRequest;
 use crate::AppError;
 
 pub mod chat;
 pub mod studio;
 pub mod subscriptions;
+
+/// One place that decides where an artifact's bytes live and what extension they get.
+/// Attachments have no run yet, so `run_id` is optional — the row's `run_id` is nullable
+/// by design (`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6).
+pub fn artifact_key(
+    app_id: Uuid,
+    user_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    id: Uuid,
+    content_type: &str,
+) -> String {
+    let ext = match content_type {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "audio/wav" => "wav",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" => "m4a",
+        "audio/ogg" => "ogg",
+        _ => "bin",
+    };
+    let user = user_id
+        .map(|u| u.to_string())
+        .unwrap_or_else(|| "none".into());
+    match run_id {
+        Some(run_id) => format!("apps/{app_id}/users/{user}/runs/{run_id}/{id}.{ext}"),
+        None => format!("apps/{app_id}/users/{user}/attachments/{id}.{ext}"),
+    }
+}
 
 pub async fn dispatch(ctx: &mut RunCtx) -> Result<Value, AppError> {
     match ctx.run.workflow.as_str() {
@@ -92,22 +124,12 @@ pub async fn store_artifact(
     meta: Value,
 ) -> Result<(Uuid, String), AppError> {
     let id = Uuid::new_v4();
-    let ext = match content_type {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "audio/mpeg" => "mp3",
-        _ => "bin",
-    };
-    let key = format!(
-        "apps/{}/users/{}/runs/{}/{}.{}",
+    let key = artifact_key(
         io.tenant.app_id,
-        io.tenant
-            .user_id
-            .map(|u| u.to_string())
-            .unwrap_or_else(|| "none".into()),
-        io.run_id,
+        io.tenant.user_id,
+        Some(io.run_id),
         id,
-        ext
+        content_type,
     );
     let size = bytes.len() as i64;
     // S3 (MinIO locally, S3 in prod) — the API never serves from disk directly.
@@ -256,16 +278,18 @@ pub fn request(model: String, messages: Vec<Msg>, task: &str, json_mode: bool) -
         max_tokens: 900,
         json_mode,
         task: task.to_string(),
+        attachments: Vec::new(),
     }
 }
 
-pub fn media_request(
+pub fn image_request(
     prompt: String,
     negative: Option<String>,
     count: u8,
     seed: u64,
-) -> MediaRequest {
-    MediaRequest {
+    reference: Option<crate::attachment::Attachment>,
+) -> ImageRequest {
+    ImageRequest {
         prompt,
         negative_prompt: negative,
         count,
@@ -273,5 +297,31 @@ pub fn media_request(
         height: 960,
         seed,
         variant: (seed % 4) as u8,
+        reference,
     }
+}
+
+/// The provenance every generated artifact carries (`MEDIA.md` §10.4): provider, model
+/// and the cost that also reaches `usage_records`.
+pub fn media_meta(result: &crate::providers::media::MediaResult, extra: Value) -> Value {
+    let mut meta = json!({
+        "provider": result.provider,
+        "model": result.model,
+        "cost_micros": result.cost_micros,
+    });
+    if let Some(width) = result.width {
+        meta["width"] = json!(width);
+    }
+    if let Some(height) = result.height {
+        meta["height"] = json!(height);
+    }
+    if let Some(duration_ms) = result.duration_ms {
+        meta["duration_ms"] = json!(duration_ms);
+    }
+    if let (Some(meta), Some(extra)) = (meta.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            meta.insert(key.clone(), value.clone());
+        }
+    }
+    meta
 }

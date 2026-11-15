@@ -19,6 +19,20 @@ pub enum AppError {
     QuotaExceeded(String),
     #[error("{0}")]
     Unprocessable(String),
+    /// `media_unsupported` — the modality is not accepted by the configured provider
+    /// and there is no hook that converts it. Raised **before** the provider call, and
+    /// before a run is queued (MEDIA.md §9, §10.3).
+    #[error("{0}")]
+    MediaUnsupported(String),
+    /// `media_invalid` — bad mime, unknown ref, missing metadata for the modality.
+    #[error("{0}")]
+    MediaInvalid(String),
+    /// `media_too_large` — over the per-run or per-attachment limits (MEDIA.md §7).
+    #[error("{0}")]
+    MediaTooLarge(String),
+    /// `media_provider_error` — the media provider itself failed; retryable per its status.
+    #[error("{0}")]
+    MediaProviderError(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
     #[error(transparent)]
@@ -28,6 +42,19 @@ pub enum AppError {
 pub type AppResult<T> = Result<T, AppError>;
 
 impl AppError {
+    pub fn media_unsupported(message: impl Into<String>) -> Self {
+        Self::MediaUnsupported(format!("media_unsupported: {}", message.into()))
+    }
+    pub fn media_invalid(message: impl Into<String>) -> Self {
+        Self::MediaInvalid(format!("media_invalid: {}", message.into()))
+    }
+    pub fn media_too_large(message: impl Into<String>) -> Self {
+        Self::MediaTooLarge(format!("media_too_large: {}", message.into()))
+    }
+    pub fn media_provider_error(message: impl Into<String>) -> Self {
+        Self::MediaProviderError(format!("media_provider_error: {}", message.into()))
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             AppError::BadRequest(_) => "invalid_request",
@@ -37,6 +64,10 @@ impl AppError {
             AppError::Conflict(_) => "conflict",
             AppError::QuotaExceeded(_) => "quota_exceeded",
             AppError::Unprocessable(_) => "unprocessable",
+            AppError::MediaUnsupported(_) => "media_unsupported",
+            AppError::MediaInvalid(_) => "media_invalid",
+            AppError::MediaTooLarge(_) => "media_too_large",
+            AppError::MediaProviderError(_) => "media_provider_error",
             AppError::Sqlx(sqlx::Error::RowNotFound) => "not_found",
             _ => "internal_error",
         }
@@ -53,6 +84,12 @@ impl IntoResponse for AppError {
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::QuotaExceeded(_) => StatusCode::PAYMENT_REQUIRED,
             AppError::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            // A modality nobody supports is a request the caller can fix, so 422;
+            // a mime outside the allowlist is a bad request, so 400; a size is 413.
+            AppError::MediaUnsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::MediaInvalid(_) => StatusCode::BAD_REQUEST,
+            AppError::MediaTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            AppError::MediaProviderError(_) => StatusCode::BAD_GATEWAY,
             AppError::Sqlx(sqlx::Error::RowNotFound) => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };

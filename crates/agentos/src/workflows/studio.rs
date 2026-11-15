@@ -1,10 +1,11 @@
 use serde_json::{json, Value};
-use uuid::Uuid;
 
+use crate::attachment::Attachment;
 use crate::engine::RunCtx;
 use crate::providers::llm::Msg;
+use crate::providers::media::{to_app_error, VideoRequest};
 use crate::workflows::{
-    app_config, apply_side_effect, artifact_url, ledger, media_request, meter, request,
+    app_config, apply_side_effect, artifact_url, image_request, ledger, media_meta, meter, request,
     store_artifact, system_prompt,
 };
 use crate::AppError;
@@ -33,8 +34,65 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     let app_cfg = app_config(&ctx.io()).await;
     let model = crate::workflows::route_model(&ctx.cfg, &app_cfg, "studio");
 
-    ctx.emit("run.progress", json!({ "step": "plan", "percent": 5 }))
-        .await;
+    // `kind` decides which media model is asked: stills (default) or a clip. The shape of
+    // the run does not change — plan → generate → review → approval → publish — because a
+    // video job is the same job with a different provider call.
+    let kind = ctx
+        .run
+        .input
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("image")
+        .to_string();
+    if kind != "image" && kind != "video" {
+        return Err(AppError::media_invalid(format!(
+            "kind '{kind}' is not supported (expected image or video)"
+        )));
+    }
+    // A reference turns the job into img2img / image-to-video. It can be a fresh upload
+    // or a previous generation — a media result is feedable input (MEDIA.md §6).
+    let reference: Option<Attachment> = match ctx
+        .run
+        .input
+        .get("reference")
+        .and_then(|v| v.as_str())
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+    {
+        Some(id) => {
+            let resolved = crate::attachment::resolve(
+                &ctx.pool,
+                &ctx.tenant,
+                &ctx.cfg,
+                &[id],
+                &["attachment", "image", "video"],
+            )
+            .await?;
+            let reference = resolved
+                .into_iter()
+                .next()
+                .ok_or_else(|| AppError::NotFound(format!("attachment not found: {id}")))?;
+            if !reference.is_image() {
+                return Err(AppError::media_invalid(format!(
+                    "reference {id} is {}, and a studio reference must be an image",
+                    reference.modality
+                )));
+            }
+            Some(reference)
+        }
+        None => None,
+    };
+    if !ctx.media.capabilities().image || (kind == "video" && !ctx.media.capabilities().video) {
+        return Err(AppError::media_unsupported(format!(
+            "{kind} generation is not available on provider '{}'",
+            ctx.media.provider_name()
+        )));
+    }
+
+    ctx.emit(
+        "run.progress",
+        json!({ "step": "plan", "percent": 5, "media_kind": kind }),
+    )
+    .await;
 
     // 1. plan — journaled LLM step
     let plan = ctx
@@ -42,12 +100,16 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             let prompt = prompt.clone();
             let model = model.clone();
             let system = system_prompt(&app_cfg, PLAN_PROMPT);
+            let kind = kind.clone();
             async move {
+                let subject = if kind == "video" {
+                    "Produce a three-shot plan for a short silent clip."
+                } else {
+                    "Produce a three-shot plan for a still-image set."
+                };
                 let messages = vec![
                     Msg::system(system),
-                    Msg::user(format!(
-                        "Brief: {prompt}\nProduce a three-shot plan for a still-image set."
-                    )),
+                    Msg::user(format!("Brief: {prompt}\n{subject}")),
                 ];
                 let out = crate::providers::cache::complete(
                     &io,
@@ -84,19 +146,21 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    let images = generate(
+    let media = generate(
         ctx,
         "generate",
+        &kind,
         &primary_prompt,
         negative.clone(),
         seed,
         simulate.clone(),
+        reference.clone(),
     )
     .await?;
 
     // 3. review — and one honest retry if the reviewer says it is not good enough
-    let review = review_step(ctx, "review", &primary_prompt, &images, &model).await?;
-    let mut accepted = images.clone();
+    let review = review_step(ctx, "review", &primary_prompt, &media, &model).await?;
+    let mut accepted = media.clone();
     if review["score"].as_f64().unwrap_or(0.0) < 0.62 {
         ctx.emit(
             "run.progress",
@@ -106,17 +170,20 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         accepted = generate(
             ctx,
             "generate.retry",
+            &kind,
             &primary_prompt,
             negative,
             seed + 104_729,
             simulate.clone(),
+            reference,
         )
         .await?;
     }
 
     // 4. human-in-the-loop gate before the irreversible part
     let approval_payload = json!({
-        "title": "Publish these renders?",
+        "title": if kind == "video" { "Publish this clip?" } else { "Publish these renders?" },
+        "media_kind": kind,
         "images": accepted,
         "caption": plan_body.get("caption").cloned().unwrap_or(json!("")),
         "summary": format!("{} · {}", plan_body.get("concept").and_then(|v| v.as_str()).unwrap_or("Concept"), plan_body.get("mood").and_then(|v| v.as_str()).unwrap_or("")),
@@ -134,7 +201,9 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         return Ok(json!({
             "published": false,
             "reason": "rejected_by_user",
-            "images": accepted,
+            "media_kind": kind,
+            "images": if kind == "image" { accepted.clone() } else { Vec::<Value>::new() },
+            "video": if kind == "video" { accepted.first().cloned().unwrap_or(json!(null)) } else { json!(null) },
             "plan": plan_body,
         }));
     }
@@ -193,30 +262,45 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     })
     .await?;
 
+    let video = if kind == "video" {
+        accepted.first().cloned().unwrap_or(json!(null))
+    } else {
+        json!(null)
+    };
     Ok(json!({
         "published": published["applied_now"].as_bool().unwrap_or(false) || decision["decision"].as_str() == Some("approved"),
-        "images": accepted,
+        "media_kind": kind,
+        // `images` stays the list every existing client reads; a clip is delivered in
+        // `video` and the still list is empty rather than lying about a GIF being a still.
+        "images": if kind == "image" { accepted.clone() } else { Vec::<Value>::new() },
+        "video": video,
         "plan": plan_body,
         "review": review,
         "approval": decision,
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn generate(
     ctx: &mut RunCtx,
     step: &str,
+    kind: &str,
     prompt: &str,
     negative: Option<String>,
     seed: u64,
     simulate: Option<String>,
+    reference: Option<Attachment>,
 ) -> Result<Vec<Value>, AppError> {
     let prompt = prompt.to_string();
+    let kind = kind.to_string();
     let step_label = step.to_string();
     let images = ctx
         .step(&step_label, |io| {
             let prompt = prompt.clone();
             let step_label = step_label.clone();
+            let kind = kind.clone();
             let negative = negative.clone();
+            let reference = reference.clone();
             async move {
                 if io.cfg.allow_chaos {
                     let should_fail = match simulate.as_deref() {
@@ -253,43 +337,80 @@ async fn generate(
                         let _ = tx.send((percent, message.to_string()));
                     });
                 let prompt_for_meta = prompt.clone();
-                let generated = io
-                    .media
-                    .generate(media_request(prompt, negative, 2, seed), progress)
-                    .await
-                    .map_err(|e| AppError::Other(anyhow::anyhow!("media: {e}")))?;
+                let results = if kind == "video" {
+                    let video = io
+                        .media
+                        .generate_video(
+                            VideoRequest {
+                                prompt: prompt.clone(),
+                                duration_sec: 4,
+                                aspect: "16:9".into(),
+                                reference: reference.clone(),
+                            },
+                            progress,
+                        )
+                        .await
+                        .map_err(to_app_error)?;
+                    vec![video]
+                } else {
+                    io.media
+                        .generate_image(
+                            image_request(prompt, negative, 2, seed, reference.clone()),
+                            progress,
+                        )
+                        .await
+                        .map_err(to_app_error)?
+                };
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;
 
                 let mut out = Vec::new();
-                for image in generated {
-                    let cost = image.cost_micros;
-                    let (id, _key) = store_artifact(
-                        &io,
-                        image.bytes,
-                        &image.content_type,
-                        "image",
-                        json!({ "prompt": prompt_for_meta, "width": image.width, "height": image.height }),
-                    )
-                    .await?;
+                for result in results {
+                    let cost = result.cost_micros;
+                    let content_type = result.content_type.clone();
+                    let width = result.width;
+                    let height = result.height;
+                    let duration_ms = result.duration_ms;
+                    let provider = result.provider.clone();
+                    let model = result.model.clone();
+                    let meta = media_meta(
+                        &result,
+                        json!({ "prompt": prompt_for_meta.clone(), "kind": kind.clone() }),
+                    );
+                    let artifact_kind = if kind == "video" { "video" } else { "image" };
+                    let (id, _key) =
+                        store_artifact(&io, result.bytes, &content_type, artifact_kind, meta)
+                            .await?;
                     let url = artifact_url(&io.cfg, io.tenant.app_id, id);
-                    meter(&io, "media", 1.0, "image", cost).await;
+                    // The unit is the one the provider bills in (MEDIA.md §8): images by
+                    // image, clips by second.
+                    if kind == "video" {
+                        let seconds = duration_ms.unwrap_or(1000) as f64 / 1000.0;
+                        meter(&io, "media", seconds, "second", cost).await;
+                    } else {
+                        meter(&io, "media", 1.0, "image", cost).await;
+                    }
                     io.emit(
                         "artifact.created",
-                        json!({ "artifact_id": id, "url": url, "content_type": image.content_type }),
+                        json!({ "artifact_id": id, "url": url, "content_type": content_type }),
                     )
                     .await;
                     out.push(json!({
                         "artifact_id": id,
                         "url": url,
-                        "width": image.width,
-                        "height": image.height,
-                        "provider": image.provider,
-                        "model": image.model,
+                        "content_type": content_type,
+                        "media_kind": kind,
+                        "width": width,
+                        "height": height,
+                        "duration_ms": duration_ms,
+                        "provider": provider,
+                        "model": model,
                         "cost_micros": cost,
                     }));
                 }
                 if out.is_empty() {
-                    return Err(AppError::Unprocessable("media provider returned no images".into()));
+                    return Err(AppError::Unprocessable(
+                        "media provider returned no artifacts".into(),
+                    ));
                 }
                 Ok::<_, AppError>(out)
             }
@@ -348,6 +469,3 @@ async fn review_step(
     );
     Ok(review["review"].clone())
 }
-
-#[allow(dead_code)]
-fn unused(_: Uuid) {}

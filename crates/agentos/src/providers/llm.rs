@@ -1,15 +1,51 @@
 use async_trait::async_trait;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::attachment::Attachment;
 use crate::config::Config;
+use crate::providers::media::MediaError;
+
+/// One content part of a message: `MEDIA.md` §3, exactly.
+///
+/// `{"type":"text","text":"…"}` or `{"type":"attachment","ref":"<attachment id>"}`.
+/// Adapters resolve a `ref` to a provider-native part; a ref with no attachment in the
+/// request is `media_invalid` and fails before the provider call.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentPart {
+    Text {
+        text: String,
+    },
+    Attachment {
+        #[serde(rename = "ref")]
+        reference: String,
+    },
+}
+
+impl ContentPart {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text { text: text.into() }
+    }
+    pub fn attachment(id: impl ToString) -> Self {
+        Self::Attachment {
+            reference: id.to_string(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Msg {
     pub role: String,
     pub content: String,
+    /// Empty for a plain text message, and skipped on the wire so a text-only request
+    /// serialises **byte for byte** as it did before media existed (the cache key and
+    /// every already-cached answer depend on that).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<ContentPart>,
 }
 
 impl Msg {
@@ -17,18 +53,30 @@ impl Msg {
         Self {
             role: "system".into(),
             content: content.into(),
+            parts: Vec::new(),
         }
     }
     pub fn user(content: impl Into<String>) -> Self {
         Self {
             role: "user".into(),
             content: content.into(),
+            parts: Vec::new(),
         }
     }
     pub fn assistant(content: impl Into<String>) -> Self {
         Self {
             role: "assistant".into(),
             content: content.into(),
+            parts: Vec::new(),
+        }
+    }
+    /// A user turn that carries media: `content` stays the plain text (and the tail
+    /// block), `parts` is what rides in the provider's native field.
+    pub fn user_with_parts(content: impl Into<String>, parts: Vec<ContentPart>) -> Self {
+        Self {
+            role: "user".into(),
+            content: content.into(),
+            parts,
         }
     }
 }
@@ -42,6 +90,16 @@ pub struct LlmRequest {
     pub json_mode: bool,
     /// Logical task name — used by the mock provider and by cost routing.
     pub task: String,
+    /// The resolved attachments referenced by content parts on the user turn. Bytes
+    /// live here, never in the journal or the prefix (MEDIA.md §10.2).
+    pub attachments: Vec<Attachment>,
+}
+
+impl LlmRequest {
+    pub fn with_attachments(mut self, attachments: Vec<Attachment>) -> Self {
+        self.attachments = attachments;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,14 +151,115 @@ impl OpenRouter {
     }
 }
 
+fn data_uri(mime: &str, bytes: &[u8]) -> String {
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// Audio formats the OpenAI-compatible `input_audio` part understands, from the mime
+/// type in the allowlist. An unknown one fails closed rather than being guessed.
+fn audio_format(mime: &str) -> Option<&'static str> {
+    match mime {
+        "audio/wav" => Some("wav"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/mp4" => Some("mp4"),
+        "audio/ogg" => Some("ogg"),
+        _ => None,
+    }
+}
+
+/// Build the provider's `messages` array.
+///
+/// Two shapes, and the difference matters:
+///
+/// * **no content parts** — `{"role": …, "content": "<string>"}`. Byte-identical to what
+///   this adapter sent before media existed, which is what keeps every cached answer
+///   valid and is asserted by `text_only_messages_serialise_exactly_as_before`;
+/// * **content parts** — `content` becomes an array of `text` / `image_url` /
+///   `input_audio` parts. A `ref` that resolves to nothing is `media_invalid`; a video
+///   (or an audio mime the provider cannot take) is `media_unsupported`. Both are raised
+///   here, before the HTTP request, per MEDIA.md §5 and §10.3.
+pub fn messages_json(req: &LlmRequest) -> anyhow::Result<Value> {
+    let mut by_id: std::collections::HashMap<String, &Attachment> =
+        std::collections::HashMap::new();
+    for attachment in &req.attachments {
+        by_id.insert(attachment.id.to_string(), attachment);
+    }
+
+    let mut out = Vec::with_capacity(req.messages.len());
+    for message in &req.messages {
+        if message.parts.is_empty() {
+            out.push(json!({ "role": message.role, "content": message.content }));
+            continue;
+        }
+        let mut parts: Vec<Value> = Vec::with_capacity(message.parts.len());
+        for part in &message.parts {
+            match part {
+                ContentPart::Text { text } => parts.push(json!({ "type": "text", "text": text })),
+                ContentPart::Attachment { reference } => {
+                    let Some(attachment) = by_id.get(reference) else {
+                        return Err(MediaError::Invalid(format!(
+                            "content part references {reference}, which is not attached to this request"
+                        ))
+                        .into());
+                    };
+                    let bytes = attachment.data.as_deref().ok_or_else(|| {
+                        MediaError::Invalid(format!(
+                            "attachment {} has no bytes loaded",
+                            attachment.id
+                        ))
+                    })?;
+                    match attachment.modality.as_str() {
+                        "image" => parts.push(json!({
+                            "type": "image_url",
+                            "image_url": { "url": data_uri(&attachment.mime, bytes) },
+                        })),
+                        "audio" => {
+                            let format = audio_format(&attachment.mime).ok_or_else(|| {
+                                MediaError::Unsupported(format!(
+                                    "audio mime '{}' cannot be sent as input_audio to provider 'openrouter'",
+                                    attachment.mime
+                                ))
+                            })?;
+                            parts.push(json!({
+                                "type": "input_audio",
+                                "input_audio": {
+                                    "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                                    "format": format,
+                                },
+                            }));
+                        }
+                        other => {
+                            return Err(MediaError::Unsupported(format!(
+                                "{other} input is not accepted by provider 'openrouter'"
+                            ))
+                            .into());
+                        }
+                    }
+                }
+            }
+        }
+        let mut map = Map::new();
+        map.insert("role".into(), json!(message.role));
+        map.insert("content".into(), Value::Array(parts));
+        out.push(Value::Object(map));
+    }
+    Ok(Value::Array(out))
+}
+
 #[async_trait]
 impl Llm for OpenRouter {
     async fn complete(&self, req: LlmRequest, delta: DeltaSink) -> anyhow::Result<LlmOutput> {
         use futures_util::StreamExt;
 
+        // Built (and validated) before the request exists: an unresolvable attachment
+        // ref or a modality this provider cannot take must not cost a network round trip.
+        let messages = messages_json(&req)?;
         let mut body = json!({
             "model": req.model,
-            "messages": req.messages,
+            "messages": messages,
             "stream": true,
             "temperature": req.temperature,
             "max_tokens": req.max_tokens,
@@ -392,5 +551,159 @@ impl Llm for MockLlm {
 
     fn provider_name(&self) -> &'static str {
         "mock"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attachment::Attachment;
+    use crate::providers::media::to_app_error;
+    use uuid::Uuid;
+
+    fn request(messages: Vec<Msg>, attachments: Vec<Attachment>) -> LlmRequest {
+        LlmRequest {
+            model: "anthropic/claude-3.5-haiku".into(),
+            messages,
+            temperature: 0.0,
+            max_tokens: 64,
+            json_mode: false,
+            task: "chat".into(),
+            attachments,
+        }
+    }
+
+    fn attachment(modality: &str, mime: &str, bytes: &[u8]) -> Attachment {
+        let mut a = Attachment::new(Uuid::nil(), modality, mime);
+        a.bytes = Some(bytes.len() as i64);
+        a.data = Some(bytes.to_vec());
+        a
+    }
+
+    /// The regression that would flush every cached answer and silently re-price every
+    /// prompt: adding a field to `Msg` must not change the text-only wire shape.
+    #[test]
+    fn text_only_messages_serialise_exactly_as_before() {
+        let req = request(
+            vec![
+                Msg::system("You are the app."),
+                Msg::user("what is the capital of Portugal"),
+                Msg::assistant("Lisbon."),
+            ],
+            Vec::new(),
+        );
+        let value = messages_json(&req).unwrap();
+        assert_eq!(
+            value,
+            json!([
+                { "role": "system", "content": "You are the app." },
+                { "role": "user", "content": "what is the capital of Portugal" },
+                { "role": "assistant", "content": "Lisbon." },
+            ])
+        );
+        // and with no parts, the struct itself serialises without a `parts` key at all
+        assert_eq!(
+            serde_json::to_string(&Msg::user("hi")).unwrap(),
+            r#"{"role":"user","content":"hi"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            r#"[{"content":"You are the app.","role":"system"},{"content":"what is the capital of Portugal","role":"user"},{"content":"Lisbon.","role":"assistant"}]"#
+        );
+    }
+
+    #[test]
+    fn an_image_is_sent_as_an_image_url_data_uri() {
+        let image = attachment("image", "image/png", b"PNGBYTES");
+        let req = request(
+            vec![Msg::user_with_parts(
+                "what is wrong with this receipt",
+                vec![
+                    ContentPart::text("what is wrong with this receipt"),
+                    ContentPart::attachment(image.id),
+                ],
+            )],
+            vec![image],
+        );
+        let content = messages_json(&req).unwrap()[0]["content"].clone();
+        assert_eq!(
+            content[0],
+            json!({ "type": "text", "text": "what is wrong with this receipt" })
+        );
+        assert_eq!(content[1]["type"], json!("image_url"));
+        // b"PNGBYTES" in base64
+        assert_eq!(
+            content[1]
+                .pointer("/image_url/url")
+                .and_then(|v| v.as_str()),
+            Some("data:image/png;base64,UE5HQllURVM=")
+        );
+    }
+
+    #[test]
+    fn audio_is_sent_as_an_input_audio_part() {
+        let audio = attachment("audio", "audio/wav", b"RIFF....WAVE");
+        let req = request(
+            vec![Msg::user_with_parts(
+                "transcribe this",
+                vec![ContentPart::attachment(audio.id)],
+            )],
+            vec![audio],
+        );
+        let part = messages_json(&req).unwrap()[0]["content"][0].clone();
+        assert_eq!(part["type"], json!("input_audio"));
+        assert_eq!(part.pointer("/input_audio/format"), Some(&json!("wav")));
+        let encoded = part
+            .pointer("/input_audio/data")
+            .and_then(|v| v.as_str())
+            .unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("valid base64");
+        assert_eq!(decoded, b"RIFF....WAVE", "the bytes ride verbatim");
+    }
+
+    #[test]
+    fn a_video_part_fails_closed_before_any_request() {
+        let video = attachment("video", "video/mp4", b"ftyp");
+        let req = request(
+            vec![Msg::user_with_parts(
+                "describe",
+                vec![ContentPart::attachment(video.id)],
+            )],
+            vec![video],
+        );
+        let err = messages_json(&req).unwrap_err();
+        let mapped = to_app_error(err);
+        assert_eq!(mapped.code(), "media_unsupported");
+        assert!(mapped.to_string().contains("video"));
+        assert!(mapped.to_string().contains("openrouter"));
+    }
+
+    #[test]
+    fn a_ref_without_an_attachment_is_media_invalid() {
+        let req = request(
+            vec![Msg::user_with_parts(
+                "look",
+                vec![ContentPart::attachment(Uuid::new_v4())],
+            )],
+            Vec::new(),
+        );
+        assert_eq!(
+            to_app_error(messages_json(&req).unwrap_err()).code(),
+            "media_invalid"
+        );
+    }
+
+    #[test]
+    fn content_parts_use_the_spec_field_names() {
+        assert_eq!(
+            serde_json::to_value(ContentPart::text("hello")).unwrap(),
+            json!({ "type": "text", "text": "hello" })
+        );
+        assert_eq!(
+            serde_json::to_value(ContentPart::attachment("att_7f3c1e9a")).unwrap(),
+            json!({ "type": "attachment", "ref": "att_7f3c1e9a" })
+        );
     }
 }

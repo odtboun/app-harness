@@ -1,8 +1,12 @@
 use serde_json::{json, Value};
 
-use crate::engine::RunCtx;
-use crate::providers::llm::Msg;
-use crate::workflows::{app_config, load_memory, request, route_model, save_memory};
+use crate::attachment::{self, Attachment};
+use crate::engine::{RunCtx, StepIo};
+use crate::providers::llm::{ContentPart, Msg};
+use crate::providers::media::{to_app_error, SpeechRequest};
+use crate::workflows::{
+    app_config, load_memory, media_meta, meter, request, route_model, save_memory, store_artifact,
+};
 use crate::AppError;
 
 const DEFAULT_PROMPT: &str = "You are the assistant inside a mobile app. Be concise, warm, and concrete. \
@@ -30,6 +34,56 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
 
     let cfg_snapshot = ctx.cfg.clone();
     let app_cfg = app_config(&ctx.io()).await;
+
+    // Attachments were resolved and ownership-checked when the run was created
+    // (`api::runs::create`), so this is metadata only — still no bytes in the journal.
+    let attachments: Vec<Attachment> = serde_json::from_value(
+        ctx.run
+            .input
+            .get("attachments")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    )
+    .unwrap_or_default();
+    let voice = ctx
+        .run
+        .input
+        .get("voice")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || app_cfg
+            .pointer("/reply_audio")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    // Sending raw audio as `input_audio` only makes sense for an audio-capable model;
+    // the transcription is what makes audio work everywhere else.
+    let native_audio = app_cfg
+        .pointer("/media/audio_input")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let has_frame_extractor = app_cfg
+        .pointer("/media/frame_extractor")
+        .map(|v| !v.is_null() && v != &json!(false))
+        .unwrap_or(false);
+
+    // Video is a reference unless the caller converts it to frames: no ffmpeg is
+    // bundled on either side of the contract (MEDIA.md §5, §11). Creation rejects this
+    // too — this is the second gate, for scheduled/replayed runs.
+    if attachments.iter().any(|a| a.is_video()) && !has_frame_extractor {
+        return Err(AppError::media_unsupported(
+            "video input is not accepted by the configured provider and no frame extractor is configured; \
+             send image frames instead",
+        ));
+    }
+    if !attachments.is_empty() {
+        ctx.emit(
+            "media.attachments",
+            json!({
+                "attachments": attachments.iter().map(|a| a.meta_json()).collect::<Vec<_>>(),
+            }),
+        )
+        .await;
+    }
 
     let memory = ctx
         .step("memory.read", |io| async move {
@@ -67,6 +121,37 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         json!({ "model": model, "source": source, "workflow": "chat" }),
     )
     .await;
+
+    // ── audio in: a journaled transcription step ────────────────────────────
+    // A durable step, not an inline call: a resumed run replays the transcript instead
+    // of paying the STT provider twice (MEDIA.md §10.5).
+    let audio: Vec<Attachment> = attachments
+        .iter()
+        .filter(|a| a.is_audio())
+        .cloned()
+        .collect();
+    let transcripts: Vec<Value> = if audio.is_empty() {
+        Vec::new()
+    } else {
+        if !ctx.media.capabilities().transcribe {
+            return Err(AppError::media_unsupported(format!(
+                "audio input needs transcription and provider '{}' cannot transcribe",
+                ctx.media.provider_name()
+            )));
+        }
+        let transcript = ctx
+            .step("media.transcribe", |io| {
+                let audio = audio.clone();
+                async move { transcribe_step(&io, audio).await }
+            })
+            .await?;
+        let cost: i64 = transcript
+            .iter()
+            .filter_map(|t| t["cost_micros"].as_i64())
+            .sum();
+        ctx.invoice(cost, 0, 0);
+        transcript
+    };
 
     // ── prompt packaging ────────────────────────────────────────────────────
     // Exactly one place assembles the prompt (docs/HARNESS_RUNTIME_CONTRACT.md
@@ -118,13 +203,50 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         }
     }
 
+    // The transcript is *prepended to the user message*, and the tail block (MEDIA.md §4)
+    // carries one line of metadata per attachment — after the request, never in the
+    // prefix, so an upload cannot move `app_prefix_hash`.
+    let mut user_text = transcripts
+        .iter()
+        .filter_map(|t| t["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !user_text.is_empty() {
+        user_text = format!("{user_text}\n\n{message}");
+    } else {
+        user_text = message.clone();
+    }
+    let user_text = attachment::tail(&user_text, &attachments);
+    let transcript_text = transcripts
+        .iter()
+        .filter_map(|t| t["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Which attachments ride in the provider's native field. Images always; audio only
+    // when the app says its model takes audio. Anything else stays a tail reference.
+    let native: Vec<Attachment> = attachments
+        .iter()
+        .filter(|a| a.is_image() || (a.is_audio() && native_audio))
+        .cloned()
+        .collect();
+    let mut native = native;
+    attachment::hydrate(&ctx.pool, &ctx.tenant, ctx.blobs.as_ref(), &mut native).await?;
+    let user_message = if native.is_empty() {
+        Msg::user(user_text.clone())
+    } else {
+        let mut parts = vec![ContentPart::text(user_text.clone())];
+        parts.extend(native.iter().map(|a| ContentPart::attachment(a.id)));
+        Msg::user_with_parts(user_text.clone(), parts)
+    };
+
     // Two system messages: the shared app prefix, then the frozen per-user block.
     let mut messages = vec![Msg::system(packed.prefix.clone())];
     if !packed.block.is_empty() {
         messages.push(Msg::system(packed.block.clone()));
     }
     messages.extend(history);
-    messages.push(Msg::user(message.clone()));
+    messages.push(user_message);
 
     // `config.json_mode` lets the same workflow serve extraction/classification apps:
     // the provider is asked for JSON and the parsed value is returned alongside the text.
@@ -132,7 +254,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         .pointer("/json_mode")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let req = request(model, messages, "chat", json_mode);
+    let req = request(model, messages, "chat", json_mode).with_attachments(native.clone());
     let output = ctx
         .step("llm.complete", |io| async move {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -147,7 +269,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             });
             let out = crate::providers::cache::complete(&io, req.clone(), sink)
                 .await
-                .map_err(|e| AppError::Other(anyhow::anyhow!("llm: {e}")))?;
+                .map_err(to_app_error)?;
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;
             Ok::<_, AppError>(out)
         })
@@ -155,6 +277,32 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
 
     ctx.invoice(output.cost_micros, output.tokens_in, output.tokens_out);
     ctx.invoice_cached(output.cache_read_tokens, output.cache_write_tokens);
+
+    // ── audio out: a journaled speech step, into an artifact ────────────────
+    let spoken: Option<Value> = if voice {
+        if !ctx.media.capabilities().speech {
+            return Err(AppError::media_unsupported(format!(
+                "voice replies need speech synthesis and provider '{}' cannot synthesise",
+                ctx.media.provider_name()
+            )));
+        }
+        let text = output.text.clone();
+        let voice_name = app_cfg
+            .pointer("/voice")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let spoken = ctx
+            .step("media.speak", |io| {
+                let text = text.clone();
+                let voice_name = voice_name.clone();
+                async move { speak_step(&io, text, voice_name).await }
+            })
+            .await?;
+        ctx.invoice(spoken["cost_micros"].as_i64().unwrap_or(0), 0, 0);
+        Some(spoken)
+    } else {
+        None
+    };
 
     ctx.step("memory.write", |io| {
         let message = message.clone();
@@ -183,6 +331,12 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         None
     };
 
+    let audio_artifact_id = spoken
+        .as_ref()
+        .and_then(|s| s.get("artifact_id"))
+        .cloned()
+        .unwrap_or(Value::Null);
+
     Ok(json!({
         "text": output.text,
         "json": parsed,
@@ -191,6 +345,12 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         "app_prefix_hash": packed.prefix_hash,
         "user_block_hash": packed.user_block_hash,
         "context_version": packed.context_version,
+        "attachments": attachments.iter().map(|a| a.id).collect::<Vec<_>>(),
+        "transcript": if transcript_text.is_empty() { Value::Null } else { json!(transcript_text) },
+        "transcripts": transcripts,
+        "voice": voice,
+        "audio_artifact_id": audio_artifact_id,
+        "audio": spoken,
         "usage": {
             "tokens_in": output.tokens_in,
             "tokens_out": output.tokens_out,
@@ -198,6 +358,97 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             "cache_write_tokens": output.cache_write_tokens,
             "prefix_tokens_est": packed.prefix_tokens_est,
             "cost_micros": output.cost_micros,
+            "audio_artifact_id": audio_artifact_id,
         }
+    }))
+}
+
+/// One `transcribe` per audio attachment, inside a single durable step. Bytes are loaded
+/// here (never stored) and the transcript is what the journal keeps.
+async fn transcribe_step(io: &StepIo, audio: Vec<Attachment>) -> Result<Vec<Value>, AppError> {
+    let mut loaded = audio;
+    attachment::hydrate(&io.pool, &io.tenant, io.blobs.as_ref(), &mut loaded).await?;
+    if !io.media.capabilities().transcribe {
+        return Err(AppError::media_unsupported(format!(
+            "provider '{}' cannot transcribe audio",
+            io.media.provider_name()
+        )));
+    }
+    let mut out = Vec::with_capacity(loaded.len());
+    for attachment in &loaded {
+        let transcription = io
+            .media
+            .transcribe(attachment)
+            .await
+            .map_err(to_app_error)?;
+        // Billed in the unit the provider bills in: minutes of audio (MEDIA.md §8).
+        meter(
+            io,
+            "transcribe",
+            transcription.duration_ms as f64 / 60_000.0,
+            "minute",
+            transcription.cost_micros,
+        )
+        .await;
+        io.emit(
+            "media.transcribed",
+            json!({
+                "attachment_id": attachment.id,
+                "duration_ms": transcription.duration_ms,
+                "characters": transcription.text.chars().count(),
+                "provider": transcription.provider,
+                "cost_micros": transcription.cost_micros,
+            }),
+        )
+        .await;
+        out.push(json!({
+            "attachment_id": attachment.id,
+            "text": transcription.text,
+            "duration_ms": transcription.duration_ms,
+            "provider": transcription.provider,
+            "model": transcription.model,
+            "cost_micros": transcription.cost_micros,
+        }));
+    }
+    Ok(out)
+}
+
+/// Synthesise the reply into an artifact. Journaled, so a resumed run replays the
+/// artifact id instead of paying the TTS provider again — and the cost lands in
+/// `usage_records` with unit `kchar`.
+async fn speak_step(io: &StepIo, text: String, voice: Option<String>) -> Result<Value, AppError> {
+    let result = io
+        .media
+        .speak(SpeechRequest {
+            text: text.clone(),
+            voice,
+        })
+        .await
+        .map_err(to_app_error)?;
+    let characters = text.chars().count() as f64;
+    let meta = media_meta(&result, json!({ "characters": characters as i64 }));
+    let (id, _key) = store_artifact(io, result.bytes, &result.content_type, "audio", meta).await?;
+    let url = crate::workflows::artifact_url(&io.cfg, io.tenant.app_id, id);
+    meter(
+        io,
+        "speak",
+        characters / 1000.0,
+        "kchar",
+        result.cost_micros,
+    )
+    .await;
+    io.emit(
+        "media.speech",
+        json!({ "artifact_id": id, "url": url, "content_type": result.content_type }),
+    )
+    .await;
+    Ok(json!({
+        "artifact_id": id,
+        "url": url,
+        "content_type": result.content_type,
+        "duration_ms": result.duration_ms,
+        "provider": result.provider,
+        "model": result.model,
+        "cost_micros": result.cost_micros,
     }))
 }

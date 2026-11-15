@@ -55,6 +55,17 @@ pub fn encode(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Width and height read from the IHDR chunk of a real PNG. `None` for anything that
+/// is not one, so an upload can leave the fields null instead of guessing.
+pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 fn lerp(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).clamp(0.0, 255.0) as u8;
     (f(a.0, b.0), f(a.1, b.1), f(a.2, b.2))
@@ -62,6 +73,15 @@ fn lerp(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
 
 /// Abstract poster derived from the prompt hash — deterministic per prompt+variant.
 pub fn render_abstract(seed: u64, variant: u8, width: u32, height: u32) -> Vec<u8> {
+    encode(
+        width,
+        height,
+        &render_abstract_rgb(seed, variant, width, height),
+    )
+}
+
+/// The same art as a raw RGB buffer, so the GIF writer can reuse it without a decoder.
+pub fn render_abstract_rgb(seed: u64, variant: u8, width: u32, height: u32) -> Vec<u8> {
     let palettes: [(u8, u8, u8, u8, u8, u8); 4] = [
         (255, 138, 61, 84, 40, 120),
         (86, 217, 255, 12, 26, 58),
@@ -109,5 +129,5 @@ pub fn render_abstract(seed: u64, variant: u8, width: u32, height: u32) -> Vec<u
             buf[i + 2] = b;
         }
     }
-    encode(width, height, &buf)
+    buf
 }
