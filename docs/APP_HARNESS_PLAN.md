@@ -285,6 +285,11 @@ so cost and latency can be attributed per shape later.
 | Hermes | **Memory**: bounded (2.2k + 1.4k chars), curated, injected as a **frozen snapshot at session start** — explicitly to preserve the prefix cache; writes persist immediately but appear next session; `session_search` (FTS5) fills the gaps | A frozen, bounded per-user block + search behind a tool (§13/O4) | Memory as general-purpose prose |
 | Hermes | **Skills**: a catalog in the prompt with full `SKILL.md` loaded on demand; and the guidance that a skill is a *better home than memory* for facts a recurring run needs every time | Playbook catalog in the prefix, body loaded to the tail on demand, allowlisted per app (§13/O7) | SKILL.md tooling and conventions |
 | OpenClaw | Heartbeat's four guards: active hours, busy deferral, event wakes, flood guard, plus a `NO_REPLY` reply contract | The guards and "silence is a valid outcome", layered on the Hermes-style trigger in O6 | Channel and peer routing |
+| Cloudflare + Pi | **Lifecycle capability**: the harness owns the loop/transcript/inbox/tools; the *host* supplies storage + wake-ups, and the harness never schedules itself | Our `Store` **plus a `Wake` interface** (§14) so the same harness runs on a local timer or on the runtime's `wake_at` (§13/O12) | Running inside a Durable Object; their package topology |
+| Cloudflare + Pi | Harness tables namespaced (`pi_*`) inside the host's SQLite | Prefix any table the harness writes into a host database | Sharing the host's schema |
+| Cloudflare + Pi | **Inbox** of follow-ups and steers as a first-class structure, not new runs | An inbox on the run: mid-run user messages are steers, ordered and delivered between steps (O13) | Their transcript format |
+| Cloudflare + Pi | Exposes a **watch of session state** and refuses to pick the transport | `watch(runId)` as the primary surface; SSE, callbacks and WebSockets are all adapters on top | Choosing a wire protocol for the host |
+| Cloudflare + Pi | Harness is an **optional peer dependency**, experimental, one minor version pinned per host release | Version handshake: the runtime declares the harness majors it supports and refuses others (D13) | Peer-dep mechanics |
 | Both | Provider adapter normalises to one event stream | Our `Provider` interface (§5) | Their provider matrices |
 | OpenClaw | Sandbox **off by default**, optional backends | Default: no sandbox. Compute is the runtime's job | Bundling Docker/SSH sandboxes |
 
@@ -307,6 +312,32 @@ measurable rather than arguable:
 - **`api_content`-style wire-byte record** (O11) — the only way to explain a cost change after a prompt edit.
 - **Lineage ids on splits** (`parent_session_id`). Our equivalent: when a run's context is trimmed or a
   playbook is swapped, record `parent_run_id`, so the journal stays one tree instead of N orphans.
+
+## 12c · What Cloudflare's Pi integration teaches
+
+Cloudflare shipped `PiHarness` — a first-class adapter that runs the Pi harness inside a Durable Object,
+giving it SQLite storage and a **Lifecycle job**: heartbeat while working, due when the next sleeping task
+wakes, complete when there's nothing to do, and if the object is evicted mid-run the alarm restarts it and
+the run continues from Pi's re-opened storage.
+
+Three things worth taking:
+
+1. **The split is exactly ours, formalised.** Harness = loop + transcript + inbox + tools. Host = storage +
+   wake. That's `pi` + `PiHarness`, and it's our `@leftspin/harness` + the runtime. The difference: they
+   express the host contract as an interface. We should too (O12), because it's the thing that lets one
+   harness run in three places: a laptop timer, a customer's Node process, our worker fleet.
+2. **The minimal durable-job shape is three fields.** Heartbeat while running, a due time, and completion
+   when idle — plus re-entrancy on eviction. That's a smaller, cleaner description of what our `wake_at` +
+   lease heartbeat + terminal status already do, and it's worth stating this way in our own docs.
+3. **They do not own the transport.** The adapter gives you a *watch of state* and lets you send it however
+   you like. Libraries that pick a wire protocol stop being libraries.
+
+And one strategic read: a hyperscaler making harnesses pluggable into its durable compute is evidence that
+**the harness layer is being absorbed by platforms**. That's fine for us — we're not selling the harness —
+but it's the reason the paid product has to be the durability + isolation + per-user-state envelope, and the
+harness has to be good enough to spread on its own. It also sets the bar for what "not a wrapper" means:
+Pi is ~a loop and an inbox. Ours must be a loop, an inbox, a two-breakpoint cache, a budget, and a
+playbook catalog, or we've shipped a generic harness with mobile colouring.
 
 ## 13. The opinions — what makes this not a wrapper
 
@@ -370,16 +401,44 @@ the cache behaves. Do the same: journal `{appPrefixHash, userBlockHash, prefixTo
 request. Without it, "the same run cost 40% more on replay" is unexplainable, and a prompt change can't be
 attributed to a cost change.
 
+**O12 · The harness declares what it needs; the host provides it.** No scheduler inside the harness. It
+requires exactly two capabilities from whatever runs it: a `Store` (durable event/step history) and a `Wake`
+(schedule a resume, heartbeat while working, clear when done). Local: a timer + SQLite. Customer's backend:
+their own. Runtime: a `wake_at` row and the worker fleet. This is the single interface that makes one
+harness run in three places, and it's what Cloudflare does with `PiHarness` inside a Durable Object —
+worth copying exactly, down to the three-field shape (heartbeat while running, due time, completion when
+idle). A harness that owns its own scheduler can't be embedded anywhere it doesn't control the clock.
+
+**O13 · Mid-run user messages are an inbox, not a new run.** A mobile user taps "make it cheaper" while a
+render is in flight, or sends a second message before the first finishes. Pi models this as an **inbox** of
+follow-ups and steers, delivered between steps. Do the same: messages arrive in a queue on the run, are
+delivered at step boundaries (never mid-provider-call), and are journaled as steers so replay stays exact.
+Rules: last-writer-wins per steer kind, at most one delivered per step, and a steer can cancel but never
+rewrite history.
+
 ## 14. Interface deltas these opinions require (extends §5)
 
 ```ts
 export interface RunInput {
   input: string | object;
   user?: { id: string; profile?: Record<string, unknown> };  // → userBlock
-  trigger?: "user" | "event" | "heartbeat";                  // O6
+  trigger?: "user" | "event" | "schedule";                   // O6
   shape?: "extract" | "media" | "converse" | "plan" | "research" | "transact" | "ui" | "batch";
   playbooks?: string[];                                      // O7, allowlisted per app
   budget?: { maxSteps: number; maxCostUsd: number };         // O2
+  inbox?: InboxMessage[];                                    // O13, delivered between steps
+}
+
+export interface Wake {                                      // O12 — the only durability the harness needs
+  schedule(runId: string, at: Date): Promise<void>;           // "resume me then"
+  heartbeat(runId: string): Promise<void>;                    // "still working"
+  clear(runId: string): Promise<void>;                        // "nothing left to do"
+}
+
+export interface InboxMessage {                              // O13
+  kind: "steer" | "cancel" | "note";
+  text: string;
+  at: number;
 }
 
 export interface CachePlan {                                  // O1
@@ -396,6 +455,7 @@ export interface Tool {
 export interface Harness {
   run(input: RunInput, opts?: RunOptions): Promise<RunResult>;
   stream(input: RunInput): AsyncIterable<Event>;
+  watch(runId: string): AsyncIterable<Event>;               // transport-agnostic re-attach
   scout(task: string, opts?: { maxTokens?: number }): Promise<string>;   // O8
 }
 ```
@@ -411,3 +471,7 @@ export interface Harness {
 - If real apps have ≤8 tools, **O5 is unnecessary** — keep the simpler version and delete `load_tool`.
 - If no design partner wants proactive runs in the first two months, **O6 waits** — it's the only opinion
   that requires the runtime to schedule anything.
+- If nobody embeds the harness in their own backend after three months, **O12 collapses to `Store`** — the
+  `Wake` interface only earns its keep if the harness runs in a host we don't control.
+- If steers never appear in real apps, **O13 goes** — an inbox is only justified when runs are long enough
+  for a user to change their mind mid-flight.
