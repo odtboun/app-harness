@@ -38,6 +38,21 @@ pub async fn summary(
     .bind(user.user_id)
     .fetch_all(&mut *tx)
     .await?;
+    // Media is not priced in tokens: `image`, `second`, `minute`, `kchar` are the units
+    // the media providers bill in (MEDIA.md §8), so the same window is also reported by
+    // (kind, unit) — a dashboard that only saw "media: 2" could not explain the bill.
+    let by_unit: Vec<Value> = sqlx::query_scalar(&format!(
+        "select jsonb_build_object('kind', kind, 'unit', unit,
+            'quantity', coalesce(sum(quantity),0),
+            'cost_micros', coalesce(sum(cost_micros),0)::bigint, 'events', count(*))
+         from usage_records
+         where app_id = $1 and user_id = $2 and created_at >= {interval}
+         group by kind, unit order by kind, unit"
+    ))
+    .bind(user.app_id)
+    .bind(user.user_id)
+    .fetch_all(&mut *tx)
+    .await?;
     let total_cost: i64 = sqlx::query_scalar(&format!(
         "select coalesce(sum(cost_micros),0)::bigint from usage_records
          where app_id=$1 and user_id=$2 and created_at >= {interval}"
@@ -72,7 +87,7 @@ pub async fn summary(
 
     Ok(Json(json!({
         "window": window,
-        "user": { "cost_micros": total_cost, "by_kind": by_kind },
+        "user": { "cost_micros": total_cost, "by_kind": by_kind, "by_unit": by_unit },
         "app": {
             "spend_micros": app_spend,
             "protected_users": protected_users,

@@ -46,6 +46,50 @@ pub struct CreateRun {
     /// Per-run money and step ceiling. The harness calls this budget-first.
     #[serde(default)]
     pub budget: Value,
+    /// Attachment artifact ids (MEDIA.md §2). Resolved tenant-scoped; an unknown or
+    /// foreign id is a 404, never a silently empty list.
+    #[serde(default)]
+    pub attachments: Vec<Uuid>,
+    /// Synthesise the reply as audio (MEDIA.md, contract §2.6).
+    #[serde(default)]
+    pub voice: bool,
+}
+
+/// Which modalities a workflow can actually use, given the app's config. Checked at
+/// creation so an unsupported modality fails **before** the run is queued (§10.3) —
+/// a queued run that fails on its first step has already cost a lease and a retry.
+fn check_media_support(
+    workflow: &str,
+    attachments: &[crate::attachment::Attachment],
+    app_cfg: &Value,
+) -> Result<(), AppError> {
+    // The runtime does not bundle a transcoder: `media.frame_extractor` declares that the
+    // caller has already turned the clip into image attachments (MEDIA.md §5, §11).
+    let frame_extractor = app_cfg
+        .pointer("/media/frame_extractor")
+        .map(|v| !v.is_null() && v != &json!(false))
+        .unwrap_or(false);
+    for attachment in attachments {
+        let supported = match (workflow, attachment.modality.as_str()) {
+            ("chat", "image") | ("chat", "audio") => true,
+            ("chat", "video") => frame_extractor,
+            ("studio_job", "image") => true,
+            ("studio_job", _) => false,
+            _ => false,
+        };
+        if !supported {
+            return Err(AppError::media_unsupported(format!(
+                "workflow '{workflow}' does not accept {} attachments{}",
+                attachment.modality,
+                if attachment.modality == "video" {
+                    " without a configured frame extractor"
+                } else {
+                    ""
+                }
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub async fn create(
@@ -89,6 +133,69 @@ pub async fn create(
             .fetch_optional(&state.pool)
             .await?;
     let (app_cfg, config_version) = app_row.unwrap_or_else(|| (json!({}), 1));
+
+    // ── media: resolve, ownership-check, and fail closed before queueing ─────
+    // `attachment::resolve` runs inside a scoped transaction and asks for exactly the
+    // ids the client named: an unknown or foreign id is a 404 rather than an empty list
+    // (the RLS trap in reverse, AGENTS.md rule 4).
+    let attachments = crate::attachment::resolve(
+        &state.pool,
+        &tenant,
+        &state.cfg,
+        &body.attachments,
+        &["attachment"],
+    )
+    .await?;
+    crate::attachment::check_run_limits(&attachments)?;
+    check_media_support(&body.workflow, &attachments, &app_cfg)?;
+    // `studio_job` takes an optional reference attachment (img2img / image-to-video).
+    // Validated here for the same reason the attachments are: a queued run that dies on
+    // its first step is a worse error message and a wasted lease.
+    if body.workflow == "studio_job" {
+        if let Some(reference) = input.get("reference").and_then(|v| v.as_str()) {
+            let id = Uuid::parse_str(reference)
+                .map_err(|_| AppError::media_invalid("input.reference must be an artifact id"))?;
+            let resolved = crate::attachment::resolve(
+                &state.pool,
+                &tenant,
+                &state.cfg,
+                &[id],
+                &["attachment", "image", "video"],
+            )
+            .await?;
+            let reference = resolved
+                .into_iter()
+                .next()
+                .ok_or_else(|| AppError::NotFound(format!("attachment not found: {id}")))?;
+            if !reference.is_image() {
+                return Err(AppError::media_invalid(format!(
+                    "reference {id} is {}, and a studio reference must be an image",
+                    reference.modality
+                )));
+            }
+        }
+    }
+    if body.voice && !state.media.capabilities().speech {
+        return Err(AppError::media_unsupported(format!(
+            "voice replies need speech synthesis and provider '{}' cannot synthesise",
+            state.media.provider_name()
+        )));
+    }
+    if !attachments.is_empty() {
+        // The resolved attachments ride in the run input as metadata only — no signed
+        // url, no bytes (MEDIA.md §10.2) — so the workflow can see them without a second
+        // ownership check and a replay sees exactly what the original attempt saw.
+        let mut stored = attachments.clone();
+        for attachment in &mut stored {
+            attachment.url = None;
+            attachment.data = None;
+        }
+        input["attachments"] = serde_json::to_value(&stored).unwrap_or_else(|_| json!([]));
+    }
+    if body.voice {
+        input["voice"] = json!(true);
+    }
+
     enforce_quota(&state, &tenant, &app_cfg).await?;
 
     // The app prefix is shared by every user of the app, so it is known at creation
@@ -188,6 +295,8 @@ pub async fn create(
         "app_prefix_hash": app_prefix_hash,
         "prefix_tokens_est": prefix_tokens_est,
         "scheduled_for": scheduled_for,
+        "attachments": attachments.iter().map(|a| a.id).collect::<Vec<_>>(),
+        "voice": body.voice,
         "stream_url": format!("{}/v1/runs/{}/events", state.cfg.public_base_url, run_id),
     })))
 }
@@ -332,6 +441,16 @@ pub async fn get_one(
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
+    // Media is priced in the unit the provider bills in (`image`, `second`, `minute`,
+    // `kchar`), so the run has to show those rows and not only a token count.
+    let usage: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object('kind', kind, 'unit', unit, 'quantity', quantity,
+            'cost_micros', cost_micros)
+         from usage_records where run_id = $1 order by id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
 
     Ok(Json(json!({
@@ -340,6 +459,7 @@ pub async fn get_one(
         "approvals": approvals,
         "artifacts": artifacts,
         "side_effects": side_effects,
+        "usage": usage,
     })))
 }
 

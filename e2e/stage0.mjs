@@ -449,6 +449,313 @@ check(
   budgetDone.status === "failed" && /budget_exceeded/.test(String(budgetDone.error)) && budgetDone.cost_micros === 0,
   `${budgetDone.status}, ${budgetDone.cost_micros}µ$ — ${String(budgetDone.error).slice(0, 48)}`
 );
+// ── 11b. media: image, audio and video in and out ───────────────────────────
+//
+// leftspin-harness/docs/MEDIA.md, wired through docs/HARNESS_RUNTIME_CONTRACT.md §2.6.
+// Three things are asserted here that a unit test cannot: the bytes survive the blob
+// store, the pipeline is actually journaled, and an attachment does not touch the app
+// prefix (MEDIA.md §10.1).
+//
+// The PNG is inline and 8×8: a fixture on disk is one more thing that can drift away
+// from what this test claims to prove.
+// prettier-ignore
+const PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAJUlEQVR42mNgYGBQUFBwcHBISEhoaGhYsGDBgQMHHjx4wDC0JABYmVQBndcjhQAAAABJRU5ErkJggg==";
+
+// A 0.5 s PCM WAVE, built here rather than checked in, so the RIFF header this test
+// asserts on is visible in the test.
+function wavBase64({ seconds = 0.5, rate = 8000 } = {}) {
+  const samples = Math.round(seconds * rate);
+  const data = Buffer.alloc(samples * 2);
+  for (let i = 0; i < samples; i += 1) {
+    data.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / rate)), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16); // fmt chunk size
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // mono
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28); // byte rate
+  header.writeUInt16LE(2, 32); // block align
+  header.writeUInt16LE(16, 34); // bits per sample
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]).toString("base64");
+}
+
+async function fetchBytes(url) {
+  const res = await fetch(url);
+  return { ok: res.ok, status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+}
+
+const mediaToken = await session(luma);
+const attachment = async (token, body) => http("POST", "/v1/attachments", { token, body });
+const finished = async (token, runId, label) =>
+  until(
+    async () => {
+      const d = await http("GET", `/v1/runs/${runId}`, { token });
+      return ["completed", "failed"].includes(d.body.run?.status) ? d.body : null;
+    },
+    { label }
+  );
+
+const png = await attachment(mediaToken, {
+  data: PNG_B64,
+  mime: "image/png",
+  modality: "image",
+  name: "swatch.png",
+});
+const pngId = png.body.attachment?.id;
+check(
+  "an attachment uploads as a 201 with an id and a url",
+  png.status === 201 && Boolean(pngId) && Boolean(png.body.url),
+  `status=${png.status} ${String(pngId).slice(0, 8)}`
+);
+check(
+  "the runtime reads the dimensions out of the PNG header",
+  png.body.attachment?.width === 8 && png.body.attachment?.height === 8,
+  `${png.body.attachment?.width}x${png.body.attachment?.height}, ${png.body.attachment?.bytes} bytes`
+);
+const served = await fetchBytes(png.body.url);
+check(
+  "the uploaded bytes are served back unchanged, as a PNG",
+  served.ok &&
+    served.body.length === png.body.attachment.bytes &&
+    served.body.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  `${served.body.length} bytes`
+);
+
+const imageRun = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: { workflow: "chat", input: { message: "what is in this picture" }, attachments: [pngId] },
+});
+const imageDone = await finished(mediaToken, imageRun.body.run_id, "image run");
+check(
+  "a chat run with an image attachment completes and records the attachment id",
+  imageDone.run.status === "completed" &&
+    (imageDone.run.input.attachments ?? []).some((a) => a.id === pngId),
+  `${imageDone.run.status}, ${(imageDone.run.output.attachments ?? []).length} in output`
+);
+
+const audio = await attachment(mediaToken, {
+  data: wavBase64(),
+  mime: "audio/wav",
+  modality: "audio",
+  name: "note.wav",
+});
+check(
+  "a WAV attachment reports its duration from the header",
+  audio.status === 201 && audio.body.attachment?.duration_ms === 500,
+  `${audio.body.attachment?.duration_ms} ms`
+);
+
+const audioRun = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: {
+    workflow: "chat",
+    input: { message: "what did they say" },
+    attachments: [audio.body.attachment.id],
+  },
+});
+const audioDone = await finished(mediaToken, audioRun.body.run_id, "audio run");
+const transcribeStep = (audioDone.steps ?? []).find((s) => s.name === "media.transcribe");
+check(
+  "audio is transcribed inside a journaled step",
+  transcribeStep?.status === "completed",
+  transcribeStep ? "media.transcribe completed" : "no transcribe step"
+);
+check(
+  "and the transcript reaches the output",
+  /Mock transcript/.test(String(audioDone.run.output?.transcript ?? "")),
+  String(audioDone.run.output?.transcript ?? "").slice(0, 52)
+);
+
+// Video in is a reference, not a native part: no text provider accepts it and no
+// transcoder is bundled, so without a configured frame extractor it must fail at
+// creation with a typed code, before a run exists to fail later (MEDIA.md §5, §10.3).
+const videoAttachment = await attachment(mediaToken, {
+  data: Buffer.from("\u0000\u0000\u0000\u0018ftypisom\u0000\u0000\u0000\u0000", "binary").toString("base64"),
+  mime: "video/mp4",
+  modality: "video",
+  name: "clip.mp4",
+});
+const unsupported = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: { workflow: "chat", input: { message: "watch this" }, attachments: [videoAttachment.body.attachment.id] },
+});
+check(
+  "video without a frame extractor is rejected at creation with media_unsupported",
+  unsupported.status === 422 && unsupported.body.error?.code === "media_unsupported",
+  `status=${unsupported.status} ${unsupported.body.error?.code ?? ""}`
+);
+
+const voiceRun = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: { workflow: "chat", input: { message: "say it out loud" }, voice: true },
+});
+const voiceDone = await finished(mediaToken, voiceRun.body.run_id, "voice run");
+const audioArtifact = (voiceDone.artifacts ?? []).find((a) => a.kind === "audio");
+const spoken = voiceDone.run.output?.audio;
+const spokenBytes = spoken?.url ? await fetchBytes(spoken.url) : null;
+check(
+  "voice:true synthesises the reply into an audio artifact",
+  Boolean(audioArtifact) && voiceDone.run.output?.audio_artifact_id === audioArtifact?.id,
+  `${String(voiceDone.run.output?.audio_artifact_id).slice(0, 8)} ${audioArtifact?.content_type}`
+);
+check(
+  "the speech artifact is served from object storage with a valid RIFF header",
+  Boolean(spokenBytes?.ok) &&
+    spokenBytes.body.subarray(0, 4).toString() === "RIFF" &&
+    spokenBytes.body.subarray(8, 12).toString() === "WAVE" &&
+    spokenBytes.body.length > 2000,
+  `${spokenBytes?.body.length} bytes`
+);
+const voiceUsage = await http("GET", "/v1/usage?window=month", { token: mediaToken });
+const kcharRow = (voiceUsage.body.user?.by_unit ?? []).find((u) => u.unit === "kchar");
+check(
+  "speech is billed in kchar, not in tokens",
+  Boolean(kcharRow) && kcharRow.cost_micros > 0,
+  `${kcharRow?.quantity} kchar, ${kcharRow?.cost_micros}µ$`
+);
+
+// Generation is a journaled step, so a resumed or replayed run must reuse the artifact
+// instead of paying the speech provider twice (MEDIA.md §10.5).
+const voiceReplay = await http("POST", `/v1/admin/apps/${luma.id}/runs/${voiceRun.body.run_id}/replay`, {
+  admin: luma.secret_key,
+  body: { use_journal: true },
+});
+const voiceReplayDone = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${voiceReplay.body.run_id}`, { token: mediaToken });
+    return ["completed", "failed"].includes(d.body.run?.status) ? d.body : null;
+  },
+  { label: "voice replay" }
+);
+const voiceReplayEvents = await events(voiceReplay.body.run_id, luma);
+check(
+  "a replayed run reuses the speech artifact instead of paying twice",
+  voiceReplayDone.artifacts.length === 0 &&
+    voiceReplayDone.run.output?.audio_artifact_id === voiceDone.run.output?.audio_artifact_id &&
+    voiceReplayEvents.filter((e) => e.type === "step.started").length === 0,
+  `${voiceReplayDone.artifacts.length} new artifacts, same id ${String(voiceReplayDone.run.output?.audio_artifact_id).slice(0, 8)}`
+);
+
+const videoToken = await session(luma);
+const videoRun = await http("POST", "/v1/runs", {
+  token: videoToken,
+  body: { workflow: "studio_job", input: { prompt: "a slow pan across desert dunes", kind: "video" } },
+});
+const videoWaiting = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${videoRun.body.run_id}`, { token: videoToken });
+    return d.body.run?.status === "waiting" ? d.body : null;
+  },
+  { label: "video approval gate" }
+);
+await http("POST", `/v1/runs/${videoRun.body.run_id}/approve`, {
+  token: videoToken,
+  body: { approval_id: videoWaiting.approvals.find((a) => a.status === "pending").id, decision: "approve" },
+});
+const videoDone = await finished(videoToken, videoRun.body.run_id, "video run");
+const videoArtifact = (videoDone.artifacts ?? []).find((a) => a.kind === "video");
+const clip = videoDone.run.output?.video;
+const clipBytes = clip?.url ? await fetchBytes(clip.url) : null;
+check(
+  "a studio job with kind=video produces a video artifact",
+  videoDone.run.status === "completed" &&
+    videoDone.run.output?.media_kind === "video" &&
+    Boolean(videoArtifact),
+  `${videoArtifact?.content_type} ${videoArtifact?.size} bytes`
+);
+check(
+  "and the clip that is served is a real GIF89a",
+  clipBytes?.body.subarray(0, 6).toString() === "GIF89a",
+  clipBytes?.body.subarray(0, 6).toString() ?? "not fetched"
+);
+check(
+  "generated media carries provider, model and cost in its metadata",
+  videoArtifact?.meta?.provider === "mock" &&
+    Boolean(videoArtifact?.meta?.model) &&
+    videoArtifact?.meta?.cost_micros > 0,
+  `${videoArtifact?.meta?.provider}/${videoArtifact?.meta?.model} ${videoArtifact?.meta?.cost_micros}µ$`
+);
+const videoUsage = await http("GET", "/v1/usage?window=month", { token: videoToken });
+const secondRow = (videoUsage.body.user?.by_unit ?? []).find((u) => u.unit === "second");
+check(
+  "video is billed in seconds",
+  Boolean(secondRow) && secondRow.quantity >= 4,
+  `${secondRow?.quantity}s, ${secondRow?.cost_micros}µ$`
+);
+
+// A reference turns the same job into an edit: img2img for stills, image-to-video for
+// clips (MEDIA.md §6 — a media result is feedable input).
+const editRun = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: { workflow: "studio_job", input: { prompt: "make this a poster", reference: pngId } },
+});
+const editWaiting = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${editRun.body.run_id}`, { token: mediaToken });
+    return d.body.run?.status === "waiting" ? d.body : null;
+  },
+  { label: "img2img approval gate" }
+);
+await http("POST", `/v1/runs/${editRun.body.run_id}/approve`, {
+  token: mediaToken,
+  body: { approval_id: editWaiting.approvals.find((a) => a.status === "pending").id, decision: "approve" },
+});
+const editDone = await finished(mediaToken, editRun.body.run_id, "img2img run");
+check(
+  "a studio job with a reference image runs as img2img",
+  editDone.run.status === "completed" && (editDone.run.output?.images ?? []).length === 2,
+  `${editDone.run.status}, ${(editDone.run.output?.images ?? []).length} renders`
+);
+const badReference = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: { workflow: "studio_job", input: { prompt: "x", reference: audio.body.attachment.id } },
+});
+check(
+  "a non-image reference is rejected at creation, before the run exists",
+  badReference.status === 400 && badReference.body.error?.code === "media_invalid",
+  `status=${badReference.status} ${badReference.body.error?.code ?? ""}`
+);
+
+// An attachment that belongs to somebody else must be indistinguishable from one that
+// does not exist: a 404, never a silently empty list.
+const strangerToken = await session(nova);
+const stranger = await attachment(strangerToken, {
+  data: PNG_B64,
+  mime: "image/png",
+  modality: "image",
+});
+const stolen = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: { workflow: "chat", input: { message: "read this" }, attachments: [stranger.body.attachment.id] },
+});
+check(
+  "a foreign attachment id is a 404, not an empty list",
+  stolen.status === 404 && stolen.body.error?.code === "not_found",
+  `status=${stolen.status} ${stolen.body.error?.code ?? ""}`
+);
+
+// The whole reason media is safe to add: bytes never enter the prefix, so an attachment
+// cannot move `app_prefix_hash` (MEDIA.md §10.1).
+const plainRun = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: { workflow: "chat", input: { message: "no picture, just text" } },
+});
+const plainDone = await finished(mediaToken, plainRun.body.run_id, "plain run");
+check(
+  "an image attachment does not change app_prefix_hash",
+  Boolean(plainDone.run.app_prefix_hash) &&
+    plainDone.run.app_prefix_hash === imageDone.run.app_prefix_hash,
+  String(imageDone.run.app_prefix_hash ?? "missing").slice(0, 16)
+);
+
 console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — stage-0 additions: ${results.length - failures}/${results.length} checks`);
 process.exit(failures === 0 ? 0 : 1);
 

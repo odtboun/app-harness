@@ -18,12 +18,20 @@ use crate::db::{self, Tenant};
 use crate::engine::StepIo;
 
 fn key_for(req: &LlmRequest) -> String {
+    // Attachments are part of the identity of a request, not decoration: after media,
+    // two runs can carry byte-identical text and *different images*, and a key that
+    // hashed only the messages would hand the second user the first user's answer.
+    // `Attachment::identity` is the id plus a digest of the bytes, so a re-upload of the
+    // same photo (new id, same pixels) is still a different entry — the conservative
+    // direction: a cache miss costs money, a false hit tells a lie.
+    let attachments: Vec<Value> = req.attachments.iter().map(|a| a.identity()).collect();
     let canonical = json!({
         "model": req.model,
         "temperature": req.temperature,
         "max_tokens": req.max_tokens,
         "json_mode": req.json_mode,
         "messages": req.messages,
+        "attachments": attachments,
     });
     let mut hasher = Sha256::new();
     hasher.update(canonical.to_string().as_bytes());
@@ -171,4 +179,71 @@ pub async fn complete(io: &StepIo, req: LlmRequest, delta: DeltaSink) -> anyhow:
         }
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attachment::Attachment;
+    use crate::providers::{
+        llm::{ContentPart, Msg},
+        png,
+    };
+    use uuid::Uuid;
+
+    fn image(seed: u64) -> Attachment {
+        let bytes = png::render_abstract(seed, 0, 8, 8);
+        let mut attachment = Attachment::new(Uuid::new_v4(), "image", "image/png");
+        attachment.bytes = Some(bytes.len() as i64);
+        attachment.data = Some(bytes);
+        attachment
+    }
+
+    fn request(attachments: Vec<Attachment>) -> LlmRequest {
+        let parts: Vec<ContentPart> = attachments
+            .iter()
+            .map(|a| ContentPart::attachment(a.id))
+            .collect();
+        LlmRequest {
+            model: "mock".into(),
+            messages: vec![
+                Msg::system("You are the app."),
+                Msg::user_with_parts("what is wrong with this receipt", parts),
+            ],
+            temperature: 0.0,
+            max_tokens: 64,
+            json_mode: false,
+            task: "chat".into(),
+            attachments,
+        }
+    }
+
+    /// THE TRAP: identical text, different image. Without the attachment in the key the
+    /// second request would be answered from the first one's cached text — a wrong answer
+    /// billed as a free one.
+    #[test]
+    fn a_different_image_is_a_cache_miss() {
+        let first = image(1);
+        let second = image(2);
+        assert_ne!(
+            key_for(&request(vec![first])),
+            key_for(&request(vec![second]))
+        );
+    }
+
+    #[test]
+    fn the_same_attachment_hits_and_no_attachment_is_still_stable() {
+        let attachment = image(7);
+        assert_eq!(
+            key_for(&request(vec![attachment.clone()])),
+            key_for(&request(vec![attachment]))
+        );
+        assert_eq!(key_for(&request(vec![])), key_for(&request(vec![])));
+    }
+
+    #[test]
+    fn attachments_change_the_key_even_with_identical_messages() {
+        let plain = key_for(&request(vec![]));
+        assert_ne!(plain, key_for(&request(vec![image(3)])));
+    }
 }

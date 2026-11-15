@@ -9,6 +9,7 @@ use crate::state::AppState;
 
 pub mod admin;
 pub mod artifacts;
+pub mod attachments;
 pub mod events;
 pub mod ledger;
 pub mod memory;
@@ -29,6 +30,12 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/runtime/version", get(version))
         .route("/v1/session", post(session::create))
+        // Uploads are JSON base64 (no multipart feature), so the body limit has to be
+        // raised for this route only: 20 MB of bytes is ~27 MB of base64.
+        .route(
+            "/v1/attachments",
+            post(attachments::create).layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
         .route("/v1/runs", post(runs::create).get(runs::list))
         .route("/v1/runs/{id}", get(runs::get_one))
         .route("/v1/runs/{id}/events", get(runs::events))
