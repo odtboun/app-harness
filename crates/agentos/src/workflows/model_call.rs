@@ -1,0 +1,447 @@
+//! `model_call` — one capability, one binding, one journaled step.
+//!
+//! `POST /v1/models/{capability}` is a **run**, not a request/response shortcut
+//! (`MODEL_BINDINGS.md` §5): it is journaled, isolated, leased, replayable and metered
+//! like anything else, so a two-minute clip job survives the app closing. The single step
+//! is `model.invoke`, and it is the same executor `chat` and `studio_job` use — there is no
+//! second code path for "call a model directly", because that is the fork this workspace
+//! keeps having to remove.
+//!
+//! Three things happen inside that one step, in this order:
+//!
+//! 1. **Resolve the binding** — the app's `config.models` merged over the deployment's
+//!    table by capability (§6), so two apps on one deployment can point `image` at
+//!    different vendors.
+//! 2. **Mint the input url** — an HMAC-signed, expiring, read-only artifact url (§4).
+//!    Never a user JWT (that would hand a session to a third party) and never inline
+//!    bytes (there is no transport in v1 that takes them, §8).
+//! 3. **Execute, store, meter** — bytes become an artifact carrying provider/model/cost/
+//!    unit, text is returned as text, and the cost lands in `usage_records` in the unit
+//!    the binding names.
+//!
+//! A resumed or replayed run returns the journaled result of step 1 and therefore does not
+//! call the provider a second time. That is why the step exists at all.
+
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::attachment::Attachment;
+use crate::engine::{RunCtx, StepIo};
+use crate::providers::binding::{ModelBinding, CAPABILITIES};
+use crate::providers::media::{to_app_error, Invocation, Media, ModelOutcome, ProgressSink};
+use crate::workflows::{app_config, artifact_url, ledger, meter, store_artifact};
+use crate::AppError;
+
+/// Which attachment modalities a capability takes, and how many (`MODEL_BINDINGS.md` §3).
+/// `None` means the runtime does not execute that capability at all.
+pub fn accepted_modalities(capability: &str) -> Option<(&'static [&'static str], usize)> {
+    match capability {
+        // A still in, a still out — with a reference it is img2img.
+        "image" => Some((&["image"], 1)),
+        // A still or a clip in, a clip out: image-to-video or video-to-video.
+        "video" => Some((&["image", "video"], 1)),
+        "video_understanding" => Some((&["video"], 1)),
+        "stt" => Some((&["audio"], 1)),
+        // Speech in: text. The text is the prompt.
+        "tts" => Some((&[], 0)),
+        _ => None,
+    }
+}
+
+/// Fail closed on a modality mismatch **before** anything is queued or spent — the same
+/// gate whether the call arrives through `POST /v1/models/{capability}` or `POST /v1/runs`
+/// with `workflow: "model_call"`. The error is typed (`media_invalid` / `model_unsupported`)
+/// so a client can tell "wrong attachment" from "this deployment cannot do that".
+pub fn check_request(
+    capability: &str,
+    prompt: Option<&str>,
+    attachments: &[Attachment],
+) -> Result<(), AppError> {
+    let Some((allowed, max)) = accepted_modalities(capability) else {
+        return Err(AppError::model_unsupported(format!(
+            "capability '{capability}' is not one this runtime executes ({CAPABILITIES:?})"
+        )));
+    };
+    if attachments.len() > max {
+        return Err(AppError::media_invalid(format!(
+            "capability '{capability}' takes at most {max} attachment(s), got {}",
+            attachments.len()
+        )));
+    }
+    for attachment in attachments {
+        if !allowed.contains(&attachment.modality.as_str()) {
+            return Err(AppError::media_invalid(format!(
+                "capability '{capability}' does not accept a {} attachment ({} is {})",
+                attachment.modality, attachment.id, attachment.mime
+            )));
+        }
+    }
+    let blank = prompt.map(str::trim).unwrap_or_default().is_empty();
+    // Understanding and transcription are asked *about* the media, so the media is what is
+    // required; generation and synthesis need text.
+    match capability {
+        "video_understanding" if attachments.is_empty() => {
+            return Err(AppError::media_invalid(
+                "video_understanding needs a video attachment",
+            ))
+        }
+        "stt" if attachments.is_empty() => {
+            return Err(AppError::media_invalid("stt needs an audio attachment"))
+        }
+        "image" | "video" | "tts" if blank => {
+            return Err(AppError::BadRequest(format!(
+                "capability '{capability}' needs input text"
+            )))
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The binding this app would use for a capability: its own `config.models` entry first,
+/// the deployment default second (§6).
+pub fn resolve_binding(
+    media: &dyn Media,
+    app_cfg: &Value,
+    capability: &str,
+) -> Result<ModelBinding, AppError> {
+    ModelBinding::for_app(media.model_bindings(), app_cfg)
+        .into_iter()
+        .find(|binding| binding.capability == capability)
+        .ok_or_else(|| {
+            AppError::model_unsupported(format!(
+                "capability '{capability}' is not configured on this deployment; \
+                 GET /v1/models lists what is"
+            ))
+        })
+}
+
+pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
+    let capability = ctx
+        .run
+        .input
+        .get("capability")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::BadRequest("input.capability is required".into()))?;
+    let prompt = ctx
+        .run
+        .input
+        .get("input")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let params = ctx
+        .run
+        .input
+        .get("params")
+        .cloned()
+        .filter(|v| !v.is_null())
+        .unwrap_or_else(|| json!({}));
+    // Metadata only: the urls are minted inside the step, so nothing user-scoped is
+    // journalled and a replay sees exactly what the original attempt saw.
+    let attachments: Vec<Attachment> = serde_json::from_value(
+        ctx.run
+            .input
+            .get("attachments")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    )
+    .unwrap_or_default();
+    check_request(&capability, prompt.as_deref(), &attachments)?;
+
+    let app_cfg = app_config(&ctx.io()).await;
+    ctx.emit(
+        "model.requested",
+        json!({
+            "capability": capability,
+            "attachments": attachments.iter().map(|a| a.id).collect::<Vec<_>>(),
+        }),
+    )
+    .await;
+
+    let outcome = ctx
+        .step("model.invoke", |io| {
+            let capability = capability.clone();
+            let prompt = prompt.clone();
+            let params = params.clone();
+            let attachments = attachments.clone();
+            let app_cfg = app_cfg.clone();
+            async move {
+                invoke_step(&io, &capability, prompt, &params, attachments, &app_cfg).await
+            }
+        })
+        .await?;
+
+    ctx.invoice(
+        outcome
+            .get("cost_micros")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+        0,
+        0,
+    );
+    Ok(outcome)
+}
+
+/// One journaled call. Everything a binding says it can do, done once: resolve, mint a
+/// signed url, execute, store the bytes, meter in the binding's unit.
+async fn invoke_step(
+    io: &StepIo,
+    capability: &str,
+    prompt: Option<String>,
+    params: &Value,
+    attachments: Vec<Attachment>,
+    app_cfg: &Value,
+) -> Result<Value, AppError> {
+    let binding = resolve_binding(io.media.as_ref(), app_cfg, capability)?;
+    // A binding whose key vanished at runtime fails here with a typed error instead of a
+    // provider 401 — and `GET /v1/models` says the same thing as `available: false`.
+    if let Some(reason) = binding.unavailable(&io.cfg) {
+        return Err(AppError::model_unsupported(format!(
+            "capability '{capability}' cannot run: {reason}"
+        )));
+    }
+
+    let mut invocation = Invocation {
+        prompt: prompt.clone(),
+        duration_sec: params
+            .get("duration_sec")
+            .and_then(|v| v.as_u64())
+            .map(|secs| secs.clamp(1, 600) as u32),
+        aspect: params
+            .get("aspect")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        detailed: params.get("detailed").and_then(|v| v.as_bool()),
+        voice: params
+            .get("voice")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        ..Default::default()
+    };
+    for mut attachment in attachments {
+        // §4: the vendor gets a signed, expiring, read-only artifact url — never a user
+        // JWT, which would leak a session to a third party.
+        attachment.url = Some(artifact_url(&io.cfg, io.tenant.app_id, attachment.id));
+        attachment.data = None;
+        match attachment.modality.as_str() {
+            "video" => invocation.video = Some(attachment),
+            "audio" => invocation.audio = Some(attachment),
+            _ => invocation.image = Some(attachment),
+        }
+    }
+
+    // Provider progress → run events, so a queue poll on a long clip is visible in the
+    // stream rather than a silent minute.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u8, String)>();
+    let pump_io = io.clone();
+    let pump = tokio::spawn(async move {
+        while let Some((percent, message)) = rx.recv().await {
+            pump_io
+                .emit(
+                    "run.progress",
+                    json!({ "step": "model.invoke", "percent": percent, "note": message }),
+                )
+                .await;
+        }
+    });
+    let progress: ProgressSink = Arc::new(move |percent, message| {
+        let _ = tx.send((percent, message.to_string()));
+    });
+
+    let result = io.media.invoke(&binding, invocation, progress).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;
+    let outcome = result.map_err(to_app_error)?;
+
+    let ModelOutcome {
+        text,
+        bytes,
+        content_type,
+        modality,
+        provider,
+        model,
+        unit,
+        quantity,
+        cost_micros,
+        width,
+        height,
+        duration_ms,
+    } = outcome;
+
+    // Bytes out become an artifact with its provenance on it (§5, MEDIA.md §10.4).
+    let (artifact_id, url) = match bytes {
+        Some(bytes) => {
+            let content_type = content_type
+                .clone()
+                .unwrap_or_else(|| "application/octet-stream".to_string());
+            let meta = json!({
+                "capability": capability,
+                "modality": modality,
+                "provider": provider,
+                "model": model,
+                "unit": unit,
+                "quantity": quantity,
+                "cost_micros": cost_micros,
+                "width": width,
+                "height": height,
+                "duration_ms": duration_ms,
+                "prompt": prompt,
+            });
+            let kind = match modality.as_str() {
+                "image" | "video" | "audio" => modality.clone(),
+                _ => "file".to_string(),
+            };
+            let (id, _key) = store_artifact(io, bytes, &content_type, &kind, meta).await?;
+            let url = artifact_url(&io.cfg, io.tenant.app_id, id);
+            io.emit(
+                "artifact.created",
+                json!({ "artifact_id": id, "url": url, "content_type": content_type }),
+            )
+            .await;
+            (Some(id), Some(url))
+        }
+        None => (None, None),
+    };
+
+    // Metered in the unit the binding bills in — `second` for understanding, `kchar` for
+    // speech, `minute` for transcription — not in tokens (§5, MEDIA.md §8).
+    meter(io, "model_call", quantity, &unit, cost_micros).await;
+    ledger(
+        io,
+        "agent",
+        "model.invoked",
+        "model",
+        json!({
+            "capability": capability,
+            "provider": provider,
+            "model": model,
+            "unit": unit,
+            "quantity": quantity,
+            "cost_micros": cost_micros,
+        }),
+    )
+    .await?;
+    io.emit(
+        "model.invoked",
+        json!({
+            "capability": capability,
+            "provider": provider,
+            "model": model,
+            "unit": unit,
+            "quantity": quantity,
+            "cost_micros": cost_micros,
+            "artifact_id": artifact_id,
+        }),
+    )
+    .await;
+
+    Ok(json!({
+        "text": text,
+        "artifact_id": artifact_id,
+        "url": url,
+        "content_type": content_type,
+        "modality": modality,
+        "provider": provider,
+        "model": model,
+        "unit": unit,
+        "quantity": quantity,
+        "cost_micros": cost_micros,
+        "width": width,
+        "height": height,
+        "duration_ms": duration_ms,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn attachment(modality: &str, mime: &str) -> Attachment {
+        Attachment::new(Uuid::new_v4(), modality, mime)
+    }
+
+    #[test]
+    fn a_capability_accepts_only_its_own_modality() {
+        let video = attachment("video", "video/mp4");
+        let audio = attachment("audio", "audio/wav");
+        let image = attachment("image", "image/png");
+
+        check_request(
+            "video_understanding",
+            Some("what happens?"),
+            std::slice::from_ref(&video),
+        )
+        .unwrap();
+        check_request("stt", None, std::slice::from_ref(&audio)).unwrap();
+        check_request("image", Some("a harbour at dawn"), &[]).unwrap();
+        check_request("image", Some("restyle this"), std::slice::from_ref(&image)).unwrap();
+        check_request("tts", Some("hello"), &[]).unwrap();
+
+        // …and nothing else: a clip to `stt` is media_invalid before the run exists.
+        let err = check_request("stt", None, &[video]).unwrap_err();
+        assert_eq!(err.code(), "media_invalid");
+        let err = check_request("video_understanding", None, &[audio]).unwrap_err();
+        assert_eq!(err.code(), "media_invalid");
+        let err = check_request("tts", Some("hello"), &[image]).unwrap_err();
+        assert_eq!(err.code(), "media_invalid");
+    }
+
+    #[test]
+    fn an_unknown_capability_is_model_unsupported_not_a_missing_attachment() {
+        let err = check_request("hologram", Some("x"), &[]).unwrap_err();
+        assert_eq!(err.code(), "model_unsupported");
+        assert!(err.to_string().contains("video_understanding"));
+    }
+
+    #[test]
+    fn generation_needs_text_and_understanding_needs_media() {
+        assert_eq!(
+            check_request("image", None, &[]).unwrap_err().code(),
+            "invalid_request"
+        );
+        assert_eq!(
+            check_request("video_understanding", Some("describe"), &[])
+                .unwrap_err()
+                .code(),
+            "media_invalid"
+        );
+    }
+
+    #[test]
+    fn the_binding_comes_from_the_app_first_then_the_deployment() {
+        let mut cfg = crate::config::test_config();
+        cfg.media.video_understanding_model = "fal-ai/video-understanding".into();
+        let app = json!({ "models": [{
+            "capability": "video_understanding",
+            "model": "fal-ai/marlin",
+            "fields": { "prompt": "prompt", "video_url": "video_url" },
+            "result_paths": ["text"],
+            "unit": "second",
+            "price_micros_per_unit": 500
+        }] });
+
+        let resolved = resolve_binding(
+            &crate::providers::media::MockMedia::new(cfg),
+            &app,
+            "video_understanding",
+        )
+        .unwrap();
+        assert_eq!(resolved.model, "fal-ai/marlin");
+        assert_eq!(resolved.price_micros, 500);
+
+        // a capability the table does not carry resolves to nothing at all
+        let err = resolve_binding(
+            &crate::providers::media::MockMedia::new(crate::config::test_config()),
+            &json!({}),
+            "hologram",
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "model_unsupported");
+        assert!(err.to_string().contains("GET /v1/models"));
+    }
+}

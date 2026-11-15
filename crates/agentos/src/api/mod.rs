@@ -13,6 +13,7 @@ pub mod attachments;
 pub mod events;
 pub mod ledger;
 pub mod memory;
+pub mod models;
 pub mod notifications;
 pub mod runs;
 pub mod schedules;
@@ -50,6 +51,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::delete(schedules::remove),
         )
         .route("/v1/artifacts/{id}", get(artifacts::get_one))
+        // The generic model surface (MODEL_BINDINGS.md §5): what this deployment can do,
+        // and a durable run of one capability.
+        .route("/v1/models", get(models::list))
+        .route("/v1/models/{capability}", post(models::invoke))
         .route("/v1/memory", get(memory::list).post(memory::upsert))
         .route("/v1/memory/{key}", axum::routing::delete(memory::remove))
         .route("/v1/ledger", get(ledger::list))

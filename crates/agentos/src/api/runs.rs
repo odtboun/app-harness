@@ -16,7 +16,7 @@ use crate::engine::worker::enqueue_signal;
 use crate::state::AppState;
 use crate::AppError;
 
-const WORKFLOWS: [&str; 3] = ["chat", "studio_job", "subscription_audit"];
+const WORKFLOWS: [&str; 4] = ["chat", "studio_job", "subscription_audit", "model_call"];
 
 /// Task shapes from the harness (T1–T9). Recorded so cost and latency can be
 /// attributed per workload later; nothing branches on them yet.
@@ -78,6 +78,9 @@ fn check_media_support(
             ("chat", "video") => video_understanding || frame_extractor,
             ("studio_job", "image") => true,
             ("studio_job", _) => false,
+            // `model_call` accepts a modality only if the capability it names does, and
+            // that check needs the capability — see `model_call::check_request` below.
+            ("model_call", _) => true,
             _ => false,
         };
         if !supported {
@@ -162,6 +165,18 @@ pub async fn create(
         &app_cfg,
         state.media.capabilities().video_understanding,
     )?;
+    // `model_call` through this route still has to name a capability the deployment runs,
+    // with an attachment its modality accepts — a typed 4xx, not a run that dies at step 1.
+    if body.workflow == "model_call" {
+        let capability = input
+            .get("capability")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                AppError::BadRequest("workflow 'model_call' needs input.capability".into())
+            })?;
+        let prompt = input.get("input").and_then(|v| v.as_str());
+        crate::workflows::model_call::check_request(capability, prompt, &attachments)?;
+    }
     // `studio_job` takes an optional reference attachment: a still for img2img /
     // image-to-video, a clip for video-to-video with `kind: "video"`. Validated here for
     // the same reason the attachments are: a queued run that dies on its first step is a
@@ -326,7 +341,13 @@ pub async fn create(
     })))
 }
 
-async fn enforce_quota(state: &AppState, tenant: &Tenant, app_cfg: &Value) -> Result<(), AppError> {
+/// Shared with `POST /v1/models/{capability}`: an invoke is a run, so it is subject to the
+/// same monthly-credit and daily-run ceilings as any other run.
+pub(crate) async fn enforce_quota(
+    state: &AppState,
+    tenant: &Tenant,
+    app_cfg: &Value,
+) -> Result<(), AppError> {
     let monthly_limit = app_cfg
         .pointer("/limits/monthly_credits_micros")
         .and_then(|v| v.as_i64())

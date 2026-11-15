@@ -911,6 +911,245 @@ check(
   String(videoChatDone.run.app_prefix_hash ?? "missing").slice(0, 16)
 );
 
+// ── 11c. the generic model surface ──────────────────────────────────────────
+//
+// leftspin-harness/docs/MODEL_BINDINGS.md §5: one executor and a table. `GET /v1/models`
+// says what this deployment can do (and why not, when it cannot); `POST /v1/models/{cap}`
+// is a **run** — journaled, metered, replayable — not a request/response shortcut. The
+// checks below are the ones a unit test cannot make: the table is reachable over HTTP, the
+// invoke survives the worker, the artifact lands in object storage, and a replay costs
+// nothing.
+const modelTable = await http("GET", "/v1/models", { token: mediaToken });
+const modelRows = modelTable.body.models ?? [];
+const rowFor = new Map(modelRows.map((row) => [row.capability, row]));
+const defaultCapabilities = ["image", "video", "video_understanding", "stt", "tts"];
+check(
+  "GET /v1/models lists the five default capabilities with a unit and a price",
+  modelTable.status === 200 &&
+    defaultCapabilities.every((capability) => {
+      const row = rowFor.get(capability);
+      return row && row.available === true && row.price_micros_per_unit > 0 && Boolean(row.unit) && Boolean(row.model);
+    }),
+  modelRows.map((row) => `${row.capability}:${row.model}@${row.price_micros_per_unit}µ$/${row.unit}`).join(", ")
+);
+check(
+  "the model table reports availability without leaking a credential",
+  modelRows.every((row) => !("auth" in row) && !("auth_env" in row) && !/Key [A-Za-z0-9]{8}/.test(JSON.stringify(row))),
+  `fields: ${Object.keys(modelRows[0] ?? {}).join("/")}`
+);
+
+const understandCall = await http("POST", "/v1/models/video_understanding", {
+  token: mediaToken,
+  body: { input: "what happens at the end of this clip", attachments: [videoAttachment.body.attachment.id] },
+});
+check(
+  "invoking a capability is a 202 with a run id and a stream url",
+  understandCall.status === 202 &&
+    Boolean(understandCall.body.run_id) &&
+    String(understandCall.body.stream_url).endsWith("/events"),
+  `status=${understandCall.status} ${String(understandCall.body.run_id).slice(0, 8)}`
+);
+const understandDone = await finished(mediaToken, understandCall.body.run_id, "model_call understanding run");
+const understanding = understandDone.run.output ?? {};
+const understandStep = (understandDone.steps ?? []).find((step) => step.name === "model.invoke");
+check(
+  "a video_understanding invoke answers text from one journaled model.invoke step",
+  understandDone.run.status === "completed" &&
+    understandStep?.status === "completed" &&
+    /Mock description/.test(String(understanding.text)) &&
+    understanding.modality === "video",
+  `${understanding.provider}/${understanding.model} · ${String(understanding.text).slice(0, 44)}`
+);
+check(
+  "and it is billed by the second, at the binding's price",
+  understanding.unit === "second" && understanding.quantity >= 2 && understanding.cost_micros > 0,
+  `${understanding.quantity} ${understanding.unit} = ${understanding.cost_micros}µ$`
+);
+const usageAfterUnderstanding = await http("GET", "/v1/usage?window=month", { token: mediaToken });
+const secondsAfterUnderstanding =
+  (usageAfterUnderstanding.body.user?.by_unit ?? []).find((u) => u.unit === "second")?.quantity ?? 0;
+
+const sttCall = await http("POST", "/v1/models/stt", {
+  token: mediaToken,
+  body: { attachments: [audio.body.attachment.id] },
+});
+const sttDone = await finished(mediaToken, sttCall.body.run_id, "model_call stt run");
+check(
+  "an stt invoke transcribes the audio attachment it was given",
+  sttDone.run.status === "completed" &&
+    /Mock transcript/.test(String(sttDone.run.output?.text)) &&
+    sttDone.run.output?.unit === "minute",
+  `${sttDone.run.output?.unit} · ${String(sttDone.run.output?.text ?? "").slice(0, 40)}`
+);
+
+const imageCall = await http("POST", "/v1/models/image", {
+  token: mediaToken,
+  body: { input: "a quiet harbour at dawn", params: { aspect: "1:1" } },
+});
+const imageCallDone = await finished(mediaToken, imageCall.body.run_id, "model_call image run");
+const generated = imageCallDone.run.output ?? {};
+const generatedArtifact = (imageCallDone.artifacts ?? []).find((a) => a.id === generated.artifact_id);
+const generatedBytes = generated.url ? await fetchBytes(generated.url) : null;
+check(
+  "an image invoke returns an artifact id whose bytes are fetchable",
+  Boolean(generated.artifact_id) &&
+    Boolean(generatedBytes?.ok) &&
+    generatedBytes.body.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) &&
+    generatedArtifact?.meta?.cost_micros > 0 &&
+    generatedArtifact?.meta?.unit === "image",
+  `${String(generated.artifact_id).slice(0, 8)} ${generatedArtifact?.content_type} ${generatedBytes?.body.length} bytes`
+);
+
+const missingCapability = await http("POST", "/v1/models/hologram", { token: mediaToken, body: { input: "x" } });
+check(
+  "invoking a capability the deployment does not have is a typed 4xx, never a 500",
+  missingCapability.status >= 400 &&
+    missingCapability.status < 500 &&
+    missingCapability.body.error?.code === "model_unsupported",
+  `status=${missingCapability.status} ${missingCapability.body.error?.code ?? ""}`
+);
+
+// A single binding call is one journaled step, so a replayed run replays the answer instead
+// of paying twice — the same property `apply_side_effect` gives a real side effect.
+const modelReplay = await http(
+  "POST",
+  `/v1/admin/apps/${luma.id}/runs/${understandCall.body.run_id}/replay`,
+  { admin: luma.secret_key, body: { use_journal: true } }
+);
+const modelReplayDone = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${modelReplay.body.run_id}`, { token: mediaToken });
+    return ["completed", "failed"].includes(d.body.run?.status) ? d.body : null;
+  },
+  { label: "model_call replay" }
+);
+const modelReplayEvents = await events(modelReplay.body.run_id, luma);
+const usageAfterModelReplay = await http("GET", "/v1/usage?window=month", { token: mediaToken });
+const secondsAfterModelReplay =
+  (usageAfterModelReplay.body.user?.by_unit ?? []).find((u) => u.unit === "second")?.quantity ?? 0;
+check(
+  "replaying a model run does not call the provider or charge a second time",
+  modelReplayDone.run.output?.text === understanding.text &&
+    modelReplayEvents.filter((event) => event.type === "step.started").length === 0 &&
+    modelReplayEvents.filter((event) => event.type === "model.invoked").length === 0 &&
+    secondsAfterModelReplay === secondsAfterUnderstanding,
+  `${modelReplay.body.steps_reused} step reused, ${secondsAfterUnderstanding}s → ${secondsAfterModelReplay}s`
+);
+
+// ── per-app override, strict at save (MODEL_BINDINGS.md §6) ─────────────────
+const imageOverride = {
+  capability: "image",
+  provider: "mock",
+  model: "mock-abstract-v2",
+  endpoint: "mock://local",
+  transport: "sync",
+  fields: { prompt: "prompt" },
+  result_paths: ["images.0.url"],
+  unit: "image",
+  price_micros_per_unit: 7000,
+};
+const overridePatch = await http("PATCH", `/v1/admin/apps/${luma.id}`, {
+  admin: luma.secret_key,
+  body: { config: { models: [imageOverride] } },
+});
+const overriddenTable = await http("GET", "/v1/models", { token: mediaToken });
+const overriddenImage = (overriddenTable.body.models ?? []).find((row) => row.capability === "image");
+check(
+  "an app's own models override changes what GET /v1/models reports for that app",
+  overridePatch.status === 200 &&
+    overriddenImage?.model === "mock-abstract-v2" &&
+    overriddenImage?.provider === "mock" &&
+    overriddenImage?.price_micros_per_unit === 7000,
+  `${overriddenImage?.model} @ ${overriddenImage?.price_micros_per_unit}µ$`
+);
+check(
+  "and the rest of the deployment table is still there",
+  (overriddenTable.body.models ?? []).some((row) => row.capability === "video_understanding"),
+  `${(overriddenTable.body.models ?? []).length} rows`
+);
+
+const rejectedOverride = await http("PATCH", `/v1/admin/apps/${luma.id}`, {
+  admin: luma.secret_key,
+  body: { config: { models: [{ ...imageOverride, unit: "megapixel" }] } },
+});
+check(
+  "an override that cannot be executed is rejected at save with a 400 that names the field",
+  rejectedOverride.status === 400 &&
+    rejectedOverride.body.error?.code === "invalid_request" &&
+    /unit/.test(String(rejectedOverride.body.error?.message)),
+  `status=${rejectedOverride.status} ${String(rejectedOverride.body.error?.message ?? "").slice(0, 64)}`
+);
+
+// Forgiving at boot: a binding whose credential is not present is reported, not fatal. The
+// other rows keep working, which is the whole point of `available`.
+const unavailablePatch = await http("PATCH", `/v1/admin/apps/${luma.id}`, {
+  admin: luma.secret_key,
+  body: {
+    config: {
+      models: [
+        imageOverride,
+        {
+          capability: "stt",
+          provider: "fal",
+          model: "fal-ai/whisper",
+          endpoint: "https://queue.fal.run/fal-ai/whisper",
+          transport: "queue",
+          auth: { header: "Authorization", scheme: "Key", env: "AGENTOS_SUITE_UNSET_KEY" },
+          fields: { audio_url: "audio_url" },
+          result_paths: ["text"],
+          unit: "minute",
+          price_micros_per_unit: 6000,
+        },
+      ],
+    },
+  },
+});
+const unavailableTable = await http("GET", "/v1/models", { token: mediaToken });
+const unavailableRow = (unavailableTable.body.models ?? []).find((row) => row.capability === "stt");
+check(
+  "a binding whose credential is missing is reported by available/reason, not by failing other rows",
+  unavailablePatch.status === 200 &&
+    Boolean(unavailableRow) &&
+    (unavailableRow.available === true ||
+      (unavailableRow.available === false && /AGENTOS_SUITE_UNSET_KEY/.test(String(unavailableRow.reason)))) &&
+    String(unavailableRow?.reason ?? "").length < 200 &&
+    !/Key [A-Za-z0-9]{8}/.test(JSON.stringify(unavailableRow)) &&
+    (unavailableTable.body.models ?? []).some((row) => row.capability === "image"),
+  `available=${unavailableRow?.available} ${String(unavailableRow?.reason ?? "no reason")}`
+);
+
+// A capability the app does not have is a 4xx before a run exists, whatever the reason.
+const unavailableInvoke = await http("POST", "/v1/models/image", {
+  token: mediaToken,
+  body: { input: "x", attachments: [audio.body.attachment.id] },
+});
+check(
+  "a modality the capability does not accept is a 400 before anything is queued",
+  unavailableInvoke.status === 400 && unavailableInvoke.body.error?.code === "media_invalid",
+  `status=${unavailableInvoke.status} ${unavailableInvoke.body.error?.code ?? ""}`
+);
+await http("PATCH", `/v1/admin/apps/${luma.id}`, {
+  admin: luma.secret_key,
+  body: { config: { models: [] } },
+});
+
+// Attachments belong to the caller: a foreign or unknown id is a 404, never an empty list.
+const foreignModelCall = await http("POST", "/v1/models/video_understanding", {
+  token: mediaToken,
+  body: { attachments: [stranger.body.attachment.id] },
+});
+const unknownModelCall = await http("POST", "/v1/models/video_understanding", {
+  token: mediaToken,
+  body: { attachments: ["00000000-0000-0000-0000-000000000000"] },
+});
+check(
+  "a foreign or unknown attachment id is a 404 on the model surface too",
+  foreignModelCall.status === 404 &&
+    foreignModelCall.body.error?.code === "not_found" &&
+    unknownModelCall.status === 404,
+  `foreign=${foreignModelCall.status} unknown=${unknownModelCall.status}`
+);
+
 console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — stage-0 additions: ${results.length - failures}/${results.length} checks`);
 process.exit(failures === 0 ? 0 : 1);
 
