@@ -1,7 +1,7 @@
 # App Harness — build plan
 
 > A build spec, written to be executed. If a requirement here isn't testable, it doesn't belong.
-> Repo: `leftspin-harness` (separate, public, **MIT**). Package: `@leftspin/harness`.
+> Repo: `leftspin-harness` (separate, public, **MIT**). Package: `app-harness`.
 > The paid runtime (`mobile-agent-backend`) is a separate product that implements two interfaces from
 > this package. The harness must be fully useful with **no account, no network, no runtime**.
 >
@@ -196,7 +196,7 @@ than re-executed.
 `POST /v1/session` → `POST /v1/runs` → SSE. Same interfaces.
 *Accept:* the same app runs locally and against the runtime with a single config change.
 
-**M5 — npm publish (1 day).** `@leftspin/harness`, README whose first code block needs no account,
+**M5 — npm publish (1 day).** `app-harness`, README whose first code block needs no account,
 CI on Node 22, `npm pack` size < 200 kB.
 
 Total: ~3 weeks of focused work. Nothing after M2 is a prerequisite for a public release at M1+M2.
@@ -323,7 +323,7 @@ the run continues from Pi's re-opened storage.
 Three things worth taking:
 
 1. **The split is exactly ours, formalised.** Harness = loop + transcript + inbox + tools. Host = storage +
-   wake. That's `pi` + `PiHarness`, and it's our `@leftspin/harness` + the runtime. The difference: they
+   wake. That's `pi` + `PiHarness`, and it's our `app-harness` + the runtime. The difference: they
    express the host contract as an interface. We should too (O12), because it's the thing that lets one
    harness run in three places: a laptop timer, a customer's Node process, our worker fleet.
 2. **The minimal durable-job shape is three fields.** Heartbeat while running, a due time, and completion

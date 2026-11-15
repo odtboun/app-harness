@@ -68,7 +68,7 @@ follow the SDK. New service code under `crates/` follows the runtime.
 
 ### The harness is a separate artefact, and it is MIT
 
-`@leftspin/harness` does not live in this repo and is not covered by either licence above. It is
+`app-harness` does not live in this repo and is not covered by either licence above. It is
 `odtboun/leftspin-harness`, **MIT**, and that is deliberate: the OSS boundary in this document exists to
 reserve *running the service commercially*, and the harness never runs a service. It is a library a
 customer imports into their own process, with no account, no runtime and no network requirement — the
@@ -77,13 +77,13 @@ the adoption path.
 
 | Artefact | Repo | Licence | Why |
 |---|---|---|---|
-| `@leftspin/harness` (library + CLI) | `odtboun/leftspin-harness` | **MIT** | imported into a customer's backend; maximal adoption, no service surface |
+| `app-harness` (library + CLI) | `odtboun/leftspin-harness` | **MIT** | imported into a customer's backend; maximal adoption, no service surface |
 | Runtime (`crates/`, images, migrations) | this repo | BSL 1.1 → Apache-2.0 on the Change Date | this *is* the paid deployment |
 | SDKs, demo app, docs, `e2e/` | this repo | Apache-2.0 | what a customer embeds and reads |
 
 The contract between the two repos is not a licence question: it is
 [`HARNESS_RUNTIME_CONTRACT.md`](HARNESS_RUNTIME_CONTRACT.md). Note that "harness" now means one thing —
-the `@leftspin/harness` package — so this document no longer uses the word for `scripts/`.
+the `app-harness` package — so this document no longer uses the word for `scripts/`.
 
 ## 4. What a customer may do today, without paying or asking
 

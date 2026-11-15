@@ -2,7 +2,7 @@
 
 > **Status: proposed.** Subordinate to [`OFFERINGS_AND_STACK.md`](OFFERINGS_AND_STACK.md) for the compute
 > model and to [`APP_HARNESS_PLAN.md`](APP_HARNESS_PLAN.md) for the harness's own design. **Authoritative
-> for one thing:** the HTTP and artifact contract between `@leftspin/harness` (separate MIT repo,
+> for one thing:** the HTTP and artifact contract between `app-harness` (separate MIT repo,
 > `odtboun/leftspin-harness`) and this runtime. Where this document and the code disagree, one of them is
 > a bug — name it in a PR rather than picking a side in chat.
 >
@@ -36,7 +36,7 @@ that decompose cost**, and **tool declarations that carry a reconciliation mode*
                                        ▼
                                   SSE /v1/runs/:id/events
 
-  @leftspin/harness ──► (L0) in the customer's own process, no runtime involved
+  app-harness ──► (L0) in the customer's own process, no runtime involved
                     └─► (L1+) a *client* of runtime A: POST /v1/session → /v1/runs → SSE
 ```
 
