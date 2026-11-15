@@ -107,6 +107,16 @@ async function main() {
   const health = await (await fetch(`${API}/v1/health`)).json();
   check("stack is up (db + blob store reachable)", health.ok === true, `db=${health.db} blobs=${health.blob_backend}`);
 
+  // Credit headroom before anything spends. The cap accumulates across every run ever
+  // made against this dev database (media generation is priced per image/second, so a
+  // suite run costs real money), and the quota *behaviour* is forced deterministically
+  // later via runs_per_day_per_user — so a stale cap must not fail this suite.
+  await fetch(`${API}/v1/admin/apps/${luma.id}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", "x-secret-key": luma.secret_key },
+    body: JSON.stringify({ config: { limits: { monthly_credits_micros: 500_000_000, runs_per_day_per_user: 500 } } }),
+  });
+
   const session = await api.session(userA, { meta: { source: "tiktok", platform: "ios" } });
   const a = session;
   const deviceToken = `ExponentPushToken[e2e-${stamp}]`;
@@ -305,7 +315,11 @@ async function main() {
   await fetch(`${API}/v1/admin/apps/${luma.id}`, {
     method: "PATCH",
     headers: secretHeaders,
-    body: JSON.stringify({ config: { limits: { monthly_credits_micros: 5_000_000, runs_per_day_per_user: 25 } } }),
+    // Headroom, not a test value: the 402 above is forced by runs_per_day_per_user,
+    // while the credit cap accumulates across every run ever made against this dev
+    // database. Restoring it to $5 makes the *next* suite run fail with 402 for reasons
+    // that have nothing to do with the code under test.
+    body: JSON.stringify({ config: { limits: { monthly_credits_micros: 500_000_000, runs_per_day_per_user: 25 } } }),
   });
 
   // ── 7. conversion signals + dedup + delivery ──────────────────────────────

@@ -191,6 +191,52 @@ missing is that the *key* is derived from `(run, step, tool, canonical args)` ra
 provider's call id — a re-issued model call invents a new call id, and keying on it defeats the key.
 `src/loop/tools.ts::idempotencyKey` is the reference implementation; port it verbatim.
 
+### 2.6 Media: image, audio, video — same shapes on both sides
+
+**Normative document: `leftspin-harness/docs/MEDIA.md`.** Field names, tail block format, capability
+matrix, cost units and error codes live there and this section only records what the runtime must do
+differently. Do not re-specify shapes here; if the two disagree, the harness document wins.
+
+The rule that makes media fit — **bytes never enter the prefix** — is already the reason memory was moved
+out of the system prompt (§2.2). Media is the same argument at a larger size: an image is 1–4k unique
+tokens per request, so it belongs in the tail and in a provider-native field, never in the cached block.
+
+**Attachments are artifacts.** `artifacts.run_id` is nullable and the table is already tenant-scoped, so
+an upload is a normal artifact row with `kind = 'attachment'` and `run_id = null`:
+
+```
+POST /v1/attachments      { data: <base64>, mime, modality, name? }
+  → artifact row (kind='attachment', run_id=null, meta={modality,width,height,duration_ms,name}) + blob
+  → 201 { attachment: { id, modality, mime, name, bytes, width, height, duration_ms }, url }
+
+POST /v1/runs             { workflow: "chat", input: { message }, attachments: ["<artifact id>", …] }
+```
+
+Attachments are resolved inside the tenant transaction and must belong to the calling user; an unknown or
+foreign id is `404`, not a silent empty list (the RLS trap in reverse). No new table, no new migration.
+
+**What each workflow does with them**
+
+| Workflow | image | audio | video |
+|---|---|---|---|
+| `chat` | native part to the provider | transcribed first (journaled step), transcript prepended to the message; also passed as `input_audio` when the model is audio-capable | `media_unsupported` at run creation unless the app config supplies a frame extractor |
+| `chat` + `voice: true` | — | reply synthesised (TTS) → artifact, `output.audio_artifact_id` | — |
+| `studio_job` | `kind: "image"` (default), `reference: <attachment id>` for img2img | — | `kind: "video"` → video model, `reference` for image-to-video |
+
+**Accounting.** Media costs are recorded with the unit the provider bills in — `usage_records.unit` gains
+`image`, `second`, `minute`, `kchar` beside today's `run` and `tokens`. The `unit` column already exists,
+so this is a value, not a schema change. A generated artifact also carries `provider`, `model` and
+`cost_micros` in `artifacts.meta`.
+
+**Exactly-once.** Generation happens inside a journaled step, so a resumed run replays the artifact id
+instead of paying again. That is the same property `apply_side_effect` gives a real-world side effect, and
+it is why generation is a workflow step rather than an HTTP call inside the request.
+
+**Not in v1, and this is the honest line:** no bundled transcoding (no ffmpeg, no image crate), no
+provider-native video input, no duplex audio, no audio track on generated video. The mock produces real
+bytes — PNG (already `providers/png.rs`), WAV, GIF — so the offline suite can assert formats rather than
+trust them.
+
 ---
 
 ## 3. What must land in the MVP
