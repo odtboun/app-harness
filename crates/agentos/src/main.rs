@@ -282,6 +282,48 @@ async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()>
             " (mock — add FAL_KEY)"
         }
     );
+    // The model ids are configuration, not code: printing them is the difference between
+    // "video somehow does not work" and "FAL_VIDEO_UNDERSTANDING_MODEL is empty".
+    let or_unset = |model: &str| {
+        if model.trim().is_empty() {
+            "(unset)".to_string()
+        } else {
+            model.to_string()
+        }
+    };
+    println!(
+        "  media models  image={} video={} video_understanding={} stt={} tts={}",
+        or_unset(&cfg.media.model),
+        or_unset(&cfg.media.video_model),
+        or_unset(&cfg.media.video_understanding_model),
+        or_unset(&cfg.media.stt_model),
+        or_unset(&cfg.media.tts_model),
+    );
+    // What the runtime would actually call: the provider's own binding table, which is what
+    // an override (MEDIA_BINDINGS) changes. This is the line that answers "which model ran,
+    // in which transport, at what price" without reading code.
+    let media: std::sync::Arc<dyn agentos::providers::media::Media> = if cfg.media_is_live() {
+        std::sync::Arc::new(agentos::providers::media::Fal::new(cfg.clone()))
+    } else {
+        std::sync::Arc::new(agentos::providers::media::MockMedia::new(cfg.clone()))
+    };
+    let bindings = media.model_bindings();
+    println!("  media bindings {}", bindings.len());
+    for binding in &bindings {
+        println!(
+            "    {:<18} {:<34} {} · {}µ$/{}{}",
+            binding.capability,
+            binding.model,
+            binding.transport,
+            binding.price_micros,
+            binding.unit,
+            binding
+                .auth_env
+                .as_deref()
+                .map(|env| format!(" · key via {env}"))
+                .unwrap_or_default(),
+        );
+    }
     println!(
         "  signals       {}",
         cfg.signal_webhook
@@ -347,8 +389,8 @@ async fn probe_providers(cfg: &agentos::config::Config) {
     let provider = agentos::providers::media::Fal::new(cfg.clone());
     let caps = provider.capabilities();
     println!(
-        "  media caps    image={} video={} transcribe={} speech={}",
-        caps.image, caps.video, caps.transcribe, caps.speech
+        "  media caps    image={} video={} video_understanding={} transcribe={} speech={}",
+        caps.image, caps.video, caps.video_understanding, caps.transcribe, caps.speech
     );
     let req = ImageRequest {
         prompt: "a single red apple on a plain white background".into(),

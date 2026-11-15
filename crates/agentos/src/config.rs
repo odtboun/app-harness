@@ -56,11 +56,24 @@ pub struct MediaConfig {
     /// `media_unsupported` instead of calling a model that does not exist.
     pub model: String,
     pub video_model: String,
+    /// video → text. Unlike the other ids this one has a real default, because it is the
+    /// *route* that lets a chat run see a clip (`MEDIA.md` §5) and the documented model id
+    /// is `fal-ai/video-understanding`. Set it to an empty string to declare that this
+    /// deployment cannot understand video — then a video attachment is `media_unsupported`
+    /// unless the app supplies frames.
+    pub video_understanding_model: String,
+    /// Declarative model bindings, as a JSON array (`MEDIA_BINDINGS`), merged over the
+    /// built-in defaults by `capability`. Absent means "use the documented defaults".
+    /// `providers::binding::ModelBinding` is the schema; the same shape can be supplied per
+    /// app so a single deployment can route one app at a different model.
+    pub bindings: Option<serde_json::Value>,
     pub tts_model: String,
     pub stt_model: String,
     pub price_micros_per_image: i64,
     /// The units are the ones providers bill in (MEDIA.md §8).
     pub price_micros_per_second: i64,
+    /// Understanding is priced separately from generation: $0.01 per 5 s, i.e. 2,000 µ$/s.
+    pub price_micros_per_second_understanding: i64,
     pub price_micros_per_minute: i64,
     pub price_micros_per_kchar: i64,
 }
@@ -125,6 +138,14 @@ impl Config {
                 base_url: var("FAL_BASE_URL", "https://queue.fal.run"),
                 model: var("FAL_MODEL", "fal-ai/flux/schnell"),
                 video_model: var("FAL_VIDEO_MODEL", ""),
+                video_understanding_model: var(
+                    "FAL_VIDEO_UNDERSTANDING_MODEL",
+                    "fal-ai/video-understanding",
+                ),
+                bindings: env::var("MEDIA_BINDINGS")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .and_then(|v| serde_json::from_str(&v).ok()),
                 tts_model: var("FAL_TTS_MODEL", ""),
                 stt_model: var("FAL_STT_MODEL", ""),
                 price_micros_per_image: var("FAL_PRICE_MICROS_PER_IMAGE", "3000")
@@ -133,6 +154,12 @@ impl Config {
                 price_micros_per_second: var("FAL_PRICE_MICROS_PER_SECOND", "40000")
                     .parse()
                     .unwrap_or(40_000),
+                price_micros_per_second_understanding: var(
+                    "FAL_PRICE_MICROS_PER_SECOND_UNDERSTANDING",
+                    "2000",
+                )
+                .parse()
+                .unwrap_or(2_000),
                 price_micros_per_minute: var("FAL_PRICE_MICROS_PER_MINUTE", "6000")
                     .parse()
                     .unwrap_or(6_000),
@@ -201,10 +228,13 @@ pub fn test_config() -> Config {
             base_url: "http://localhost:1".into(),
             model: "fal-ai/flux/schnell".into(),
             video_model: String::new(),
+            video_understanding_model: "fal-ai/video-understanding".into(),
+            bindings: None,
             tts_model: String::new(),
             stt_model: String::new(),
             price_micros_per_image: 3_000,
             price_micros_per_second: 40_000,
+            price_micros_per_second_understanding: 2_000,
             price_micros_per_minute: 6_000,
             price_micros_per_kchar: 15_000,
         },

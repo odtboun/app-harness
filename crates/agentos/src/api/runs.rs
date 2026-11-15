@@ -62,9 +62,12 @@ fn check_media_support(
     workflow: &str,
     attachments: &[crate::attachment::Attachment],
     app_cfg: &Value,
+    video_understanding: bool,
 ) -> Result<(), AppError> {
-    // The runtime does not bundle a transcoder: `media.frame_extractor` declares that the
-    // caller has already turned the clip into image attachments (MEDIA.md §5, §11).
+    // Two routes for a clip, in this order (MEDIA.md §5): the media provider's video
+    // understanding (journaled, per second), or frames the caller already extracted —
+    // `media.frame_extractor` declares that the clip was turned into image attachments.
+    // Nothing is transcoded here, so with neither route the run never starts.
     let frame_extractor = app_cfg
         .pointer("/media/frame_extractor")
         .map(|v| !v.is_null() && v != &json!(false))
@@ -72,21 +75,27 @@ fn check_media_support(
     for attachment in attachments {
         let supported = match (workflow, attachment.modality.as_str()) {
             ("chat", "image") | ("chat", "audio") => true,
-            ("chat", "video") => frame_extractor,
+            ("chat", "video") => video_understanding || frame_extractor,
             ("studio_job", "image") => true,
             ("studio_job", _) => false,
             _ => false,
         };
         if !supported {
-            return Err(AppError::media_unsupported(format!(
-                "workflow '{workflow}' does not accept {} attachments{}",
-                attachment.modality,
-                if attachment.modality == "video" {
-                    " without a configured frame extractor"
-                } else {
-                    ""
-                }
-            )));
+            return Err(AppError::media_unsupported(
+                match (workflow, attachment.modality.as_str()) {
+                    ("chat", "video") => format!(
+                        "workflow 'chat' cannot use video attachment {}: no video understanding \
+                     model is configured (media.video_understanding_model / \
+                     FAL_VIDEO_UNDERSTANDING_MODEL, e.g. fal-ai/video-understanding) and the app \
+                     has no media.frame_extractor",
+                        attachment.id
+                    ),
+                    _ => format!(
+                        "workflow '{workflow}' does not accept {} attachments",
+                        attachment.modality
+                    ),
+                },
+            ));
         }
     }
     Ok(())
@@ -147,10 +156,16 @@ pub async fn create(
     )
     .await?;
     crate::attachment::check_run_limits(&attachments)?;
-    check_media_support(&body.workflow, &attachments, &app_cfg)?;
-    // `studio_job` takes an optional reference attachment (img2img / image-to-video).
-    // Validated here for the same reason the attachments are: a queued run that dies on
-    // its first step is a worse error message and a wasted lease.
+    check_media_support(
+        &body.workflow,
+        &attachments,
+        &app_cfg,
+        state.media.capabilities().video_understanding,
+    )?;
+    // `studio_job` takes an optional reference attachment: a still for img2img /
+    // image-to-video, a clip for video-to-video with `kind: "video"`. Validated here for
+    // the same reason the attachments are: a queued run that dies on its first step is a
+    // worse error message and a wasted lease.
     if body.workflow == "studio_job" {
         if let Some(reference) = input.get("reference").and_then(|v| v.as_str()) {
             let id = Uuid::parse_str(reference)
@@ -167,9 +182,19 @@ pub async fn create(
                 .into_iter()
                 .next()
                 .ok_or_else(|| AppError::NotFound(format!("attachment not found: {id}")))?;
-            if !reference.is_image() {
+            let kind = input
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("image");
+            if reference.is_video() && kind != "video" {
                 return Err(AppError::media_invalid(format!(
-                    "reference {id} is {}, and a studio reference must be an image",
+                    "reference {id} is a video; a video reference needs \"kind\": \"video\" \
+                     (video-to-video), and kind '{kind}' has no clip equivalent"
+                )));
+            }
+            if !reference.is_image() && !reference.is_video() {
+                return Err(AppError::media_invalid(format!(
+                    "reference {id} is {}, and a studio reference must be an image or a video",
                     reference.modality
                 )));
             }
@@ -711,4 +736,53 @@ pub async fn cancel(
     )
     .await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video() -> crate::attachment::Attachment {
+        crate::attachment::Attachment::new(Uuid::new_v4(), "video", "video/mp4")
+    }
+
+    /// A clip at creation time: accepted when *something* can see it, rejected with a
+    /// message that names the knob otherwise (`MEDIA.md` §5, §10.3).
+    #[test]
+    fn chat_video_needs_understanding_or_frames_and_the_error_names_the_model() {
+        let attachment = video();
+
+        let err = check_media_support("chat", std::slice::from_ref(&attachment), &json!({}), false)
+            .unwrap_err();
+        assert_eq!(err.code(), "media_unsupported");
+        let message = err.to_string();
+        assert!(
+            message.contains("FAL_VIDEO_UNDERSTANDING_MODEL"),
+            "{message}"
+        );
+        assert!(
+            message.contains("media.video_understanding_model"),
+            "{message}"
+        );
+
+        // a media provider that understands clips is enough on its own…
+        check_media_support("chat", std::slice::from_ref(&attachment), &json!({}), true).unwrap();
+        // …and so is an app that has already turned the clip into frames.
+        check_media_support(
+            "chat",
+            &[attachment],
+            &json!({ "media": { "frame_extractor": "frames@v1" } }),
+            false,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn studio_attachments_still_reject_video_and_other_workflows_reject_everything() {
+        let err = check_media_support("studio_job", &[video()], &json!({}), true).unwrap_err();
+        assert_eq!(err.code(), "media_unsupported");
+        let err =
+            check_media_support("subscription_audit", &[video()], &json!({}), true).unwrap_err();
+        assert_eq!(err.code(), "media_unsupported");
+    }
 }

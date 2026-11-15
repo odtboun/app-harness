@@ -65,14 +65,18 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         .pointer("/media/frame_extractor")
         .map(|v| !v.is_null() && v != &json!(false))
         .unwrap_or(false);
-
-    // Video is a reference unless the caller converts it to frames: no ffmpeg is
-    // bundled on either side of the contract (MEDIA.md §5, §11). Creation rejects this
-    // too — this is the second gate, for scheduled/replayed runs.
-    if attachments.iter().any(|a| a.is_video()) && !has_frame_extractor {
+    // A clip reaches the model by one of two routes (`MEDIA.md` §5): a journaled
+    // `video.describe` call to a media provider that understands video, or frames the app
+    // has already extracted. Nothing is transcoded on either side, so a run with neither
+    // is rejected — but the message names the model id to configure, because "no text
+    // provider accepts video" is not the same claim as "nothing can see a video".
+    let has_video_understanding = ctx.media.capabilities().video_understanding;
+    if attachments.iter().any(|a| a.is_video()) && !has_video_understanding && !has_frame_extractor
+    {
         return Err(AppError::media_unsupported(
-            "video input is not accepted by the configured provider and no frame extractor is configured; \
-             send image frames instead",
+            "video input needs video understanding: set media.video_understanding_model \
+             (FAL_VIDEO_UNDERSTANDING_MODEL, e.g. fal-ai/video-understanding) on the media provider, \
+             or configure media.frame_extractor in the app config and send image frames",
         ));
     }
     if !attachments.is_empty() {
@@ -153,6 +157,35 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         transcript
     };
 
+    // ── video in: one journaled understanding call per clip ─────────────────
+    // MEDIA.md §5 route 2. A durable step, not an inline call: a resumed run replays the
+    // description instead of paying the understanding model twice (§10.7).
+    let videos: Vec<Attachment> = attachments
+        .iter()
+        .filter(|a| a.is_video())
+        .cloned()
+        .collect();
+    let video_descriptions: Vec<Value> = if videos.is_empty() || !has_video_understanding {
+        Vec::new()
+    } else {
+        // The question *is* the prompt: a provider asked "what breaks at 3 s?" answers
+        // better than one asked for a generic caption.
+        let describe_prompt = message.trim().to_string();
+        let described = ctx
+            .step("video.describe", |io| {
+                let videos = videos.clone();
+                let prompt = describe_prompt.clone();
+                async move { describe_step(&io, videos, prompt).await }
+            })
+            .await?;
+        let cost: i64 = described
+            .iter()
+            .filter_map(|d| d["cost_micros"].as_i64())
+            .sum();
+        ctx.invoice(cost, 0, 0);
+        described
+    };
+
     // ── prompt packaging ────────────────────────────────────────────────────
     // Exactly one place assembles the prompt (docs/HARNESS_RUNTIME_CONTRACT.md
     // §2.2). The app prefix is identical for every user of this app; the per-user
@@ -203,23 +236,36 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         }
     }
 
-    // The transcript is *prepended to the user message*, and the tail block (MEDIA.md §4)
-    // carries one line of metadata per attachment — after the request, never in the
-    // prefix, so an upload cannot move `app_prefix_hash`.
-    let mut user_text = transcripts
+    // The transcript and the video description are *prepended to the user message*, and
+    // the tail block (MEDIA.md §4) carries one line of metadata per attachment — after the
+    // request, never in the prefix, so an upload cannot move `app_prefix_hash`.
+    let mut preface: Vec<String> = video_descriptions
         .iter()
-        .filter_map(|t| t["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if !user_text.is_empty() {
-        user_text = format!("{user_text}\n\n{message}");
+        .filter_map(|d| {
+            let text = d["text"].as_str()?;
+            let name = d["name"].as_str().unwrap_or("clip");
+            Some(format!("# Video: {name}\n\n{text}"))
+        })
+        .collect();
+    preface.extend(
+        transcripts
+            .iter()
+            .filter_map(|t| t["text"].as_str().map(|s| s.to_string())),
+    );
+    let user_text = if preface.is_empty() {
+        message.clone()
     } else {
-        user_text = message.clone();
-    }
+        format!("{}\n\n{message}", preface.join("\n\n"))
+    };
     let user_text = attachment::tail(&user_text, &attachments);
     let transcript_text = transcripts
         .iter()
         .filter_map(|t| t["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let description_text = video_descriptions
+        .iter()
+        .filter_map(|d| d["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -348,6 +394,17 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         "attachments": attachments.iter().map(|a| a.id).collect::<Vec<_>>(),
         "transcript": if transcript_text.is_empty() { Value::Null } else { json!(transcript_text) },
         "transcripts": transcripts,
+        // Which route produced the clip's text (MEDIA.md §10.8): the media provider's
+        // understanding call, or frames the app extracted before the run existed.
+        "video_route": if videos.is_empty() {
+            Value::Null
+        } else if has_video_understanding {
+            json!("media_provider")
+        } else {
+            json!("frame_extractor")
+        },
+        "video_description": if description_text.is_empty() { Value::Null } else { json!(description_text) },
+        "video_descriptions": video_descriptions,
         "voice": voice,
         "audio_artifact_id": audio_artifact_id,
         "audio": spoken,
@@ -361,6 +418,73 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             "audio_artifact_id": audio_artifact_id,
         }
     }))
+}
+
+/// One understanding call per clip, inside a single durable step. The artifact url is
+/// minted here rather than carried in the run input: the input is metadata only
+/// (MEDIA.md §10.2), and a signed URL that outlives the run in a journal row would be a
+/// capability nobody asked for. It is HMAC-bound to the artifact id and expires, so the
+/// media provider can fetch the bytes without a user token — no JWT ever leaves the box.
+async fn describe_step(
+    io: &StepIo,
+    videos: Vec<Attachment>,
+    prompt: String,
+) -> Result<Vec<Value>, AppError> {
+    if !io.media.capabilities().video_understanding {
+        return Err(AppError::media_unsupported(format!(
+            "provider '{}' cannot understand video",
+            io.media.provider_name()
+        )));
+    }
+    let mut out = Vec::with_capacity(videos.len());
+    for attachment in &videos {
+        let mut attachment = attachment.clone();
+        if attachment.url.is_none() {
+            attachment.url = Some(crate::workflows::artifact_url(
+                &io.cfg,
+                io.tenant.app_id,
+                attachment.id,
+            ));
+        }
+        let understanding = io
+            .media
+            .understand_video(&attachment, &prompt, false)
+            .await
+            .map_err(to_app_error)?;
+        // Billed in the unit the provider bills in: seconds of video, per the binding
+        // (MEDIA.md §8).
+        meter(
+            io,
+            "understand_video",
+            understanding.seconds(),
+            &understanding.unit,
+            understanding.cost_micros,
+        )
+        .await;
+        io.emit(
+            "media.described",
+            json!({
+                "attachment_id": attachment.id,
+                "duration_ms": understanding.duration_ms,
+                "characters": understanding.text.chars().count(),
+                "provider": understanding.provider,
+                "cost_micros": understanding.cost_micros,
+            }),
+        )
+        .await;
+        out.push(json!({
+            "attachment_id": attachment.id,
+            "name": attachment.name.clone().unwrap_or_else(|| "clip".into()),
+            "text": understanding.text,
+            "duration_ms": understanding.duration_ms,
+            "seconds": understanding.seconds(),
+            "provider": understanding.provider,
+            "model": understanding.model,
+            "cost_micros": understanding.cost_micros,
+            "route": "media_provider",
+        }));
+    }
+    Ok(out)
 }
 
 /// One `transcribe` per audio attachment, inside a single durable step. Bytes are loaded

@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use crate::attachment::Attachment;
 use crate::config::Config;
+use crate::providers::binding::{BindingInputs, ModelBinding};
 use crate::providers::{gif, png, wav};
 use crate::AppError;
 
@@ -49,6 +50,9 @@ pub fn to_app_error(err: anyhow::Error) -> AppError {
 pub struct MediaCapabilities {
     pub image: bool,
     pub video: bool,
+    /// video → text. The route that lets a chat workflow understand a clip
+    /// (MEDIA.md §5, §6) — without it a video attachment has no way into the run.
+    pub video_understanding: bool,
     pub transcribe: bool,
     pub speech: bool,
 }
@@ -58,6 +62,7 @@ impl MediaCapabilities {
         Self {
             image: true,
             video: true,
+            video_understanding: true,
             transcribe: true,
             speech: true,
         }
@@ -67,6 +72,7 @@ impl MediaCapabilities {
         Self {
             image: false,
             video: false,
+            video_understanding: false,
             transcribe: false,
             speech: false,
         }
@@ -92,8 +98,21 @@ pub struct VideoRequest {
     pub duration_sec: u32,
     /// `16:9` | `9:16` | `1:1`
     pub aspect: String,
-    /// image-to-video
+    /// A still makes this image-to-video; a clip makes it video-to-video
+    /// (`MEDIA.md` §6 — the provider needs `reference.url` for both).
     pub reference: Option<Attachment>,
+}
+
+impl VideoRequest {
+    /// Which of the three routes this request is on. Recorded on the artifact so
+    /// "why did this clip come out of a clip" is answerable afterwards.
+    pub fn mode(&self) -> &'static str {
+        match &self.reference {
+            Some(reference) if reference.is_video() => "video_to_video",
+            Some(reference) if reference.is_image() => "image_to_video",
+            _ => "text_to_video",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +130,28 @@ pub struct Transcription {
     pub cost_micros: i64,
 }
 
+/// video → text (`MEDIA.md` §6). `duration_ms` is what the understanding call is
+/// billed on, so it travels with the text rather than being looked up again.
+#[derive(Debug, Clone)]
+pub struct VideoUnderstanding {
+    pub text: String,
+    pub duration_ms: i64,
+    pub provider: String,
+    pub model: String,
+    /// `second` for every real provider (`MEDIA.md` §8); carried so the workflow meters
+    /// with the binding's unit instead of a constant of its own.
+    pub unit: String,
+    pub cost_micros: i64,
+}
+
+impl VideoUnderstanding {
+    /// Seconds of video the call is billed for — the unit MEDIA.md §8 assigns to
+    /// understanding, rounded up because a provider does not discount a partial second.
+    pub fn seconds(&self) -> f64 {
+        (self.duration_ms.max(0) as f64 / 1000.0).max(1.0).ceil()
+    }
+}
+
 /// A media result is an attachment plus provenance and cost, so it can be fed straight
 /// back in as input to the next turn (`MEDIA.md` §6).
 #[derive(Debug, Clone)]
@@ -123,6 +164,9 @@ pub struct MediaResult {
     pub duration_ms: Option<i64>,
     pub provider: String,
     pub model: String,
+    /// The unit this result is billed in (`MEDIA.md` §8) — it comes from the binding, so a
+    /// workflow meters with the provider's unit rather than assuming one.
+    pub unit: String,
     pub cost_micros: i64,
     pub prompt: String,
 }
@@ -138,6 +182,12 @@ fn silent_sink() -> ProgressSink {
 pub trait Media: Send + Sync {
     fn provider_name(&self) -> &'static str;
     fn capabilities(&self) -> MediaCapabilities;
+    /// The declarative bindings this provider would use, so a `GET /v1/models` can list
+    /// "which model, which capability, which price" without knowing any provider's shape.
+    /// Empty for a provider that has no table (it reads config directly).
+    fn model_bindings(&self) -> Vec<ModelBinding> {
+        Vec::new()
+    }
     async fn generate_image(
         &self,
         req: ImageRequest,
@@ -149,6 +199,14 @@ pub trait Media: Send + Sync {
         progress: ProgressSink,
     ) -> anyhow::Result<MediaResult>;
     async fn transcribe(&self, attachment: &Attachment) -> anyhow::Result<Transcription>;
+    /// video → text, one journaled call (`MEDIA.md` §6). `prompt` is the user's
+    /// question or a caption instruction, never a rewrite of the video.
+    async fn understand_video(
+        &self,
+        attachment: &Attachment,
+        prompt: &str,
+        detailed: bool,
+    ) -> anyhow::Result<VideoUnderstanding>;
     async fn speak(&self, req: SpeechRequest) -> anyhow::Result<MediaResult>;
 }
 
@@ -157,6 +215,10 @@ pub trait Media: Send + Sync {
 pub struct Fal {
     client: reqwest::Client,
     cfg: Config,
+    /// One declarative descriptor per capability. `understand_video` and `generate_video`
+    /// are dispatched entirely from these, so a new model id — or a vendor with different
+    /// field names — is configuration, not code (`providers::binding`).
+    bindings: Vec<ModelBinding>,
 }
 
 fn content_type_from_url(url: &str) -> String {
@@ -181,11 +243,30 @@ fn content_type_from_url(url: &str) -> String {
 
 impl Fal {
     pub fn new(cfg: Config) -> Self {
+        let bindings = ModelBinding::load(
+            ModelBinding::fal_defaults(&cfg),
+            cfg.media.bindings.as_ref(),
+        );
+        Self::with_bindings(cfg, bindings)
+    }
+
+    /// The constructor an app-level override uses: same executor, a different table.
+    pub fn with_bindings(cfg: Config, bindings: Vec<ModelBinding>) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(180))
             .build()
             .expect("http client");
-        Self { client, cfg }
+        Self {
+            client,
+            cfg,
+            bindings,
+        }
+    }
+
+    /// The bindings this provider would use — what a `GET /v1/models` reports, and what
+    /// makes "which model ran, at what price" answerable without reading code.
+    pub fn bindings(&self) -> &[ModelBinding] {
+        &self.bindings
     }
 
     /// A model id that is not configured is not a bug in the caller's request — it is a
@@ -203,8 +284,52 @@ impl Fal {
         Ok(model.to_string())
     }
 
+    /// The binding for a capability, or `media_unsupported`. A binding without a model id
+    /// is not in the table at all, so this is the same fail-closed gate as `model()`.
+    fn binding(&self, capability: &str) -> anyhow::Result<&ModelBinding> {
+        self.bindings
+            .iter()
+            .find(|binding| binding.capability == capability)
+            .ok_or_else(|| {
+                MediaError::Unsupported(format!(
+                    "{capability} is not configured for provider 'fal'; set the model id in \
+                     config (media.<capability>_model) or add a binding"
+                ))
+                .into()
+            })
+    }
+
+    /// `Key <key>` for Fal, the named env var's value, from the binding rather than from a
+    /// hardcoded assumption about the vendor.
+    fn credential(&self, binding: &ModelBinding) -> String {
+        binding
+            .auth_env
+            .as_deref()
+            .and_then(|name| std::env::var(name).ok())
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| self.cfg.media.api_key.clone())
+    }
+
+    fn authorised(
+        &self,
+        request: reqwest::RequestBuilder,
+        binding: &ModelBinding,
+    ) -> reqwest::RequestBuilder {
+        if binding.auth_header.trim().is_empty() {
+            return request;
+        }
+        let key = self.credential(binding);
+        let value = if binding.auth_scheme.trim().is_empty() {
+            key
+        } else {
+            format!("{} {key}", binding.auth_scheme.trim())
+        };
+        request.header(binding.auth_header.trim(), value)
+    }
+
     async fn poll(
         &self,
+        binding: &ModelBinding,
         status_url: &str,
         response_url: &str,
         progress: &ProgressSink,
@@ -212,9 +337,7 @@ impl Fal {
         for tick in 0..180 {
             tokio::time::sleep(Duration::from_millis(1000)).await;
             let resp: Value = self
-                .client
-                .get(status_url)
-                .header("Authorization", format!("Key {}", self.cfg.media.api_key))
+                .authorised(self.client.get(status_url), binding)
                 .send()
                 .await?
                 .json()
@@ -228,9 +351,7 @@ impl Fal {
             match status {
                 "COMPLETED" => {
                     let out: Value = self
-                        .client
-                        .get(response_url)
-                        .header("Authorization", format!("Key {}", self.cfg.media.api_key))
+                        .authorised(self.client.get(response_url), binding)
                         .send()
                         .await?
                         .json()
@@ -246,25 +367,23 @@ impl Fal {
         Err(MediaError::Provider("fal request timed out".into()).into())
     }
 
-    /// Submit one job to `{base_url}/{model}` and return the resolved response body.
-    /// Fal answers synchronously for some models (`sync_mode`) and with a queue ticket
-    /// for others; both paths are handled here so each operation reads the same.
-    async fn run(
+    /// One HTTP exchange, driven entirely by the binding: endpoint, credential header and
+    /// transport. A `queue` binding polls `status_url`; a `sync` binding takes the POST
+    /// body as the answer. A queue response without a `status_url` is returned as-is,
+    /// because Fal answers synchronously for some models even on a queue URL.
+    async fn execute(
         &self,
-        model: &str,
+        binding: &ModelBinding,
         body: Value,
         progress: &ProgressSink,
     ) -> anyhow::Result<Value> {
-        let url = format!("{}/{}", self.cfg.media.base_url, model);
+        let url = binding.endpoint(&self.cfg.media.base_url);
         let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", format!("Key {}", self.cfg.media.api_key))
-            .json(&body)
+            .authorised(self.client.post(&url).json(&body), binding)
             .send()
             .await?;
         let resp: Value = resp.error_for_status()?.json().await?;
-        if resp.get("status_url").is_none() {
+        if !binding.is_queued() || resp.get("status_url").is_none() {
             return Ok(resp);
         }
         let status_url = resp
@@ -278,7 +397,33 @@ impl Fal {
             .ok_or_else(|| anyhow::anyhow!("fal: no response_url in {resp}"))?
             .to_string();
         progress(15, "queued");
-        self.poll(&status_url, &response_url, progress).await
+        self.poll(binding, &status_url, &response_url, progress)
+            .await
+    }
+
+    /// Submit one job for a bare model id. The operations that are still model-id driven
+    /// (image, transcription, speech) keep this entry point; the two that are
+    /// requirement-critical go through `execute` with a binding.
+    async fn run(
+        &self,
+        model: &str,
+        body: Value,
+        progress: &ProgressSink,
+    ) -> anyhow::Result<Value> {
+        let legacy = ModelBinding {
+            capability: "adhoc".into(),
+            model: model.to_string(),
+            endpoint: None,
+            transport: crate::providers::binding::TRANSPORT_QUEUE.into(),
+            auth_header: "Authorization".into(),
+            auth_env: Some("FAL_KEY".into()),
+            auth_scheme: "Key".into(),
+            fields: crate::providers::binding::FieldMap::default(),
+            result_paths: Vec::new(),
+            unit: "request".into(),
+            price_micros: 0,
+        };
+        self.execute(&legacy, body, progress).await
     }
 
     async fn download(&self, url: &str) -> anyhow::Result<Vec<u8>> {
@@ -306,12 +451,23 @@ impl Media for Fal {
     }
 
     fn capabilities(&self) -> MediaCapabilities {
+        // The table *is* the capability statement: a binding with a model id exists, or the
+        // deployment cannot do that modality. Image/audio still read their ids from config
+        // because their call sites are model-id driven.
         MediaCapabilities {
             image: !self.cfg.media.model.trim().is_empty(),
-            video: !self.cfg.media.video_model.trim().is_empty(),
+            video: self.bindings.iter().any(|b| b.capability == "video"),
+            video_understanding: self
+                .bindings
+                .iter()
+                .any(|b| b.capability == "video_understanding"),
             transcribe: !self.cfg.media.stt_model.trim().is_empty(),
             speech: !self.cfg.media.tts_model.trim().is_empty(),
         }
+    }
+
+    fn model_bindings(&self) -> Vec<ModelBinding> {
+        self.bindings.clone()
     }
 
     async fn generate_image(
@@ -361,6 +517,7 @@ impl Media for Fal {
                 duration_ms: None,
                 provider: "fal".into(),
                 model: model.clone(),
+                unit: "image".into(),
                 cost_micros: self.cfg.media.price_micros_per_image,
                 prompt: req.prompt.clone(),
             });
@@ -377,35 +534,57 @@ impl Media for Fal {
         req: VideoRequest,
         progress: ProgressSink,
     ) -> anyhow::Result<MediaResult> {
-        let model = self.model(&self.cfg.media.video_model, "video generation")?;
+        let binding = self.binding("video")?;
         progress(5, "queued");
-        let mut body = json!({
-            "prompt": req.prompt,
-            "duration": req.duration_sec,
-            "aspect_ratio": req.aspect,
+        // The reference URL outlives the input struct, so it is resolved first: a clip goes
+        // to `video_url` (video-to-video), a still to `image_url` (image-to-video).
+        let reference_url = match &req.reference {
+            Some(reference) => {
+                if !reference.is_image() && !reference.is_video() {
+                    return Err(MediaError::Invalid(format!(
+                        "video generation needs an image or a video reference, got {}",
+                        reference.modality
+                    ))
+                    .into());
+                }
+                Some(Self::reference_url(reference, "video generation")?)
+            }
+            None => None,
+        };
+        let is_video_reference = req.reference.as_ref().is_some_and(|r| r.is_video());
+        let body = binding.request_body(&BindingInputs {
+            prompt: Some(&req.prompt),
+            video_url: if is_video_reference {
+                reference_url.as_deref()
+            } else {
+                None
+            },
+            image_url: if reference_url.is_some() && !is_video_reference {
+                reference_url.as_deref()
+            } else {
+                None
+            },
+            duration_sec: Some(req.duration_sec),
+            aspect: Some(&req.aspect),
+            ..Default::default()
         });
-        if let Some(reference) = &req.reference {
-            body["image_url"] = json!(Self::reference_url(reference, "image-to-video")?);
-        }
-        let result = self.run(&model, body, &progress).await?;
-        let url = result
-            .pointer("/video/url")
-            .or_else(|| result.pointer("/output/url"))
-            .and_then(|v| v.as_str())
+        let result = self.execute(binding, body, &progress).await?;
+        let url = binding
+            .result(&result)
             .ok_or_else(|| MediaError::Provider(format!("fal: no video url in {result}")))?;
-        let bytes = self.download(url).await?;
+        let bytes = self.download(&url).await?;
         progress(100, "done");
         Ok(MediaResult {
             bytes,
-            content_type: content_type_from_url(url),
+            content_type: content_type_from_url(&url),
             modality: "video".into(),
             width: None,
             height: None,
             duration_ms: Some(i64::from(req.duration_sec) * 1000),
             provider: "fal".into(),
-            model: model.clone(),
-            cost_micros: self.cfg.media.price_micros_per_second
-                * i64::from(req.duration_sec.max(1)),
+            model: binding.model.clone(),
+            unit: binding.unit.clone(),
+            cost_micros: binding.price_micros * i64::from(req.duration_sec.max(1)),
             prompt: req.prompt,
         })
     }
@@ -436,6 +615,49 @@ impl Media for Fal {
         })
     }
 
+    /// `fal-ai/video-understanding`: `{video_url, prompt, detailed_analysis}` → `{output}`,
+    /// and `fal-ai/marlin` answering `{text}` — one executor, both shapes, because the
+    /// payload and the result path are the binding's business (`providers::binding`).
+    async fn understand_video(
+        &self,
+        attachment: &Attachment,
+        prompt: &str,
+        detailed: bool,
+    ) -> anyhow::Result<VideoUnderstanding> {
+        let binding = self.binding("video_understanding")?;
+        if !attachment.is_video() {
+            return Err(MediaError::Invalid(format!(
+                "video understanding needs a video attachment, got {}",
+                attachment.modality
+            ))
+            .into());
+        }
+        // Fal takes a URL, never bytes: no fetchable url is `media_invalid` before any
+        // spend (MEDIA.md §5). The url is HMAC-signed and bound to the artifact id, so
+        // nothing user-scoped is handed to a third party.
+        let video_url = Self::reference_url(attachment, "video understanding")?;
+        let body = binding.request_body(&BindingInputs {
+            prompt: Some(prompt),
+            video_url: Some(&video_url),
+            detailed: Some(detailed),
+            ..Default::default()
+        });
+        let result = self.execute(binding, body, &silent_sink()).await?;
+        let text = binding
+            .result(&result)
+            .ok_or_else(|| MediaError::Provider(format!("fal: no description in {result}")))?;
+        let duration_ms = attachment.duration_ms.unwrap_or(0).max(0);
+        let seconds = (duration_ms as f64 / 1000.0).max(1.0).ceil() as i64;
+        Ok(VideoUnderstanding {
+            text,
+            duration_ms,
+            provider: "fal".into(),
+            model: binding.model.clone(),
+            unit: binding.unit.clone(),
+            cost_micros: binding.price_micros * seconds,
+        })
+    }
+
     async fn speak(&self, req: SpeechRequest) -> anyhow::Result<MediaResult> {
         let model = self.model(&self.cfg.media.tts_model, "speech synthesis")?;
         let chars = req.text.chars().count() as i64;
@@ -460,6 +682,7 @@ impl Media for Fal {
             height: None,
             provider: "fal".into(),
             model,
+            unit: "kchar".into(),
             cost_micros: (self.cfg.media.price_micros_per_kchar * chars) / 1000,
             prompt: req.text,
         })
@@ -490,6 +713,12 @@ impl Media for MockMedia {
         MediaCapabilities::all()
     }
 
+    /// The mock's own table: five capabilities, `sync` transport, no credential. Listing it
+    /// is what lets an offline `GET /v1/models` describe what the suite exercises.
+    fn model_bindings(&self) -> Vec<ModelBinding> {
+        ModelBinding::mock_defaults(&self.cfg)
+    }
+
     async fn generate_image(
         &self,
         req: ImageRequest,
@@ -518,6 +747,7 @@ impl Media for MockMedia {
                 duration_ms: None,
                 provider: "mock".into(),
                 model: "mock-abstract-v1".into(),
+                unit: "image".into(),
                 cost_micros: self.cfg.media.price_micros_per_image,
                 prompt: req.prompt.clone(),
             });
@@ -555,6 +785,7 @@ impl Media for MockMedia {
             duration_ms: Some(i64::from(req.duration_sec.max(1)) * 1000),
             provider: "mock".into(),
             model: "mock-clip-gif-v1".into(),
+            unit: "second".into(),
             cost_micros: self.cfg.media.price_micros_per_second
                 * i64::from(req.duration_sec.max(1)),
             prompt: req.prompt,
@@ -589,6 +820,63 @@ impl Media for MockMedia {
         })
     }
 
+    /// Deterministic from the attachment (name, mime, duration), never from the clock or
+    /// the network, so a replayed run and a fresh run agree and the suite can assert that
+    /// the description reached the model and the output.
+    async fn understand_video(
+        &self,
+        attachment: &Attachment,
+        prompt: &str,
+        detailed: bool,
+    ) -> anyhow::Result<VideoUnderstanding> {
+        if !attachment.is_video() {
+            return Err(MediaError::Invalid(format!(
+                "video understanding needs a video attachment, got {}",
+                attachment.modality
+            ))
+            .into());
+        }
+        let duration_ms = attachment.duration_ms.unwrap_or(0).max(0);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let name = attachment
+            .name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("clip");
+        let seconds = duration_ms as f64 / 1000.0;
+        let mut text = format!(
+            "Mock description: {name} ({}) runs {seconds:.1} s. A hand-held camera pans \
+             across a quiet outdoor scene and a person walks out of frame near the end.",
+            attachment.mime
+        );
+        if detailed {
+            text.push_str(
+                " The light is low, there is no on-screen text, and no audio is audible.",
+            );
+        }
+        // The prompt is what a real provider is asked; the mock records that it was asked
+        // nothing more, so a test can tell "the question was sent" from "it was ignored".
+        if !prompt.trim().is_empty() {
+            text.push_str(&format!(
+                " [asked: {}]",
+                prompt
+                    .split_whitespace()
+                    .take(6)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
+        }
+        let billed_seconds = (seconds.max(1.0)).ceil() as i64;
+        Ok(VideoUnderstanding {
+            text,
+            duration_ms,
+            provider: "mock".into(),
+            model: "mock-video-understanding-v1".into(),
+            unit: "second".into(),
+            cost_micros: self.cfg.media.price_micros_per_second_understanding * billed_seconds,
+        })
+    }
+
     async fn speak(&self, req: SpeechRequest) -> anyhow::Result<MediaResult> {
         tokio::time::sleep(Duration::from_millis(150)).await;
         let bytes = wav::tone_for_text(&req.text, 8000);
@@ -602,6 +890,7 @@ impl Media for MockMedia {
             duration_ms,
             provider: "mock".into(),
             model: "mock-tts-v1".into(),
+            unit: "kchar".into(),
             cost_micros: (self.cfg.media.price_micros_per_kchar * req.text.chars().count() as i64)
                 / 1000,
             prompt: req.text,
@@ -709,6 +998,96 @@ mod tests {
         let err = mock().transcribe(&attachment).await.unwrap_err();
         let mapped = to_app_error(err);
         assert_eq!(mapped.code(), "media_invalid");
+    }
+
+    fn video_attachment(duration_ms: i64) -> Attachment {
+        let mut attachment = Attachment::new(Uuid::new_v4(), "video", "video/mp4");
+        attachment.name = Some("clip.mp4".into());
+        attachment.bytes = Some(2048);
+        attachment.duration_ms = Some(duration_ms);
+        attachment
+    }
+
+    #[tokio::test]
+    async fn the_mock_describes_a_clip_deterministically_and_names_it() {
+        let attachment = video_attachment(1500);
+        let first = mock()
+            .understand_video(&attachment, "what happens at the end?", false)
+            .await
+            .unwrap();
+        let second = mock()
+            .understand_video(&attachment, "what happens at the end?", false)
+            .await
+            .unwrap();
+        assert_eq!(first.text, second.text);
+        assert!(first
+            .text
+            .starts_with("Mock description: clip.mp4 (video/mp4)"));
+        assert!(first.text.contains("1.5 s"));
+        assert!(first.text.contains("what happens at")); // the question reached the provider
+        assert_eq!(first.duration_ms, 1500);
+        // 1.5 s rounds up to 2 s at 2,000 µ$/s — the unit MEDIA.md §8 assigns
+        assert_eq!(first.seconds(), 2.0);
+        assert_eq!(first.cost_micros, 4_000);
+    }
+
+    #[tokio::test]
+    async fn understanding_a_non_video_attachment_is_media_invalid() {
+        let mut attachment = Attachment::new(Uuid::new_v4(), "audio", "audio/wav");
+        attachment.data = Some(wav::encode_pcm16_mono(&[0i16; 8], 8000));
+        let err = mock()
+            .understand_video(&attachment, "x", false)
+            .await
+            .unwrap_err();
+        assert_eq!(to_app_error(err).code(), "media_invalid");
+    }
+
+    /// The live path is the one that needs a URL: Fal takes `video_url`, not bytes. The
+    /// mock derives everything from metadata, so it works offline — which is exactly why
+    /// this is asserted on the adapter, not through the workflow.
+    #[tokio::test]
+    async fn fal_understanding_needs_a_fetchable_url_before_any_spend() {
+        let mut cfg = crate::config::test_config();
+        cfg.media.provider = "fal".into();
+        cfg.media.api_key = "key".into();
+        let fal = Fal::new(cfg);
+        assert!(fal.capabilities().video_understanding);
+        let attachment = video_attachment(2000); // no url, no data
+        let err = fal
+            .understand_video(&attachment, "x", false)
+            .await
+            .unwrap_err();
+        assert_eq!(to_app_error(err).code(), "media_invalid");
+
+        // …and with no model id the capability itself is false: fail closed, not a call.
+        let mut cfg = crate::config::test_config();
+        cfg.media.provider = "fal".into();
+        cfg.media.api_key = "key".into();
+        cfg.media.video_understanding_model = String::new();
+        let fal = Fal::new(cfg);
+        assert!(!fal.capabilities().video_understanding);
+        let err = fal
+            .understand_video(&attachment, "x", false)
+            .await
+            .unwrap_err();
+        assert_eq!(to_app_error(err).code(), "media_unsupported");
+    }
+
+    #[test]
+    fn a_video_reference_makes_the_request_video_to_video() {
+        let mut request = VideoRequest {
+            prompt: "x".into(),
+            duration_sec: 4,
+            aspect: "16:9".into(),
+            reference: None,
+        };
+        assert_eq!(request.mode(), "text_to_video");
+        request.reference = Some(video_attachment(2000));
+        assert_eq!(request.mode(), "video_to_video");
+        let mut still = Attachment::new(Uuid::new_v4(), "image", "image/png");
+        still.data = Some(png::render_abstract(1, 0, 8, 8));
+        request.reference = Some(still);
+        assert_eq!(request.mode(), "image_to_video");
     }
 
     #[test]
