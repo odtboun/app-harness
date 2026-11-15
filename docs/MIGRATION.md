@@ -138,14 +138,27 @@ leftspin runs tail <run-id> --app <id> --secret-key sk_…
 
 ## 5. What is not covered yet — say it before you promise it
 
-**Reference images (veramo's img2img).** `studio_job` takes a text prompt; the reference photos the
-current backend uploads to `fal` have no path yet. Options, in order of effort:
+**Image input is covered now.** The gap that used to be here closed with the media contract
+(`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6):
 
-1. **Text→image only** for the first migration: same UI, lose "make it look like this photo".
-2. **Image input** (~half a day): `POST /v1/uploads` (multipart → artifact + signed URL), then
-   `input.images: ["https://…"]` passed to the fal adapter as `image_url`. fal already supports the
-   parameter; the runtime does not send it today.
-3. **Full vision** (~2 days): image understanding for chat too, moderation on upload, size caps.
+- `POST /v1/attachments` takes a base64 image — or audio, or video — and returns an attachment id. It is
+  an artifact row with `run_id = null`, so no new schema.
+- `chat` passes images to the model as native parts; `studio_job` takes `input.reference` (an attachment
+  id) for img2img, and `input.kind: "video"` renders a clip instead of stills.
+- Audio in is transcribed in a journaled step before the model sees anything; `voice: true` on a chat run
+  returns the reply as an audio artifact, billed in `kchar`.
+- Media never enters the system prompt — it is in the tail plus a provider field — so the prefix cache
+  still hits across users.
+
+What is still open, in order of effort:
+
+1. **Video to a model** — no text provider accepts video. With app config `media.frame_extractor` you
+   declare that frames arrive as sibling image attachments; without it the run is rejected at creation
+   (`media_unsupported`) rather than silently dropping the clip. No transcoding is bundled, on either side.
+2. **Upload hardening** — no moderation pass, no CDN, defaults of 8 attachments / 20 MB each / 64 MB per
+   run. The path is correct; it is not yet a public one.
+3. **Duplex audio** — a real voice call (VAD, streaming both ways) is a different product shape, not a
+   bigger version of transcribe/TTS.
 
 Nothing else in either app is blocked: chat, streaming, durable jobs, approvals, artifacts, memory,
 metering, quotas all work through the deployed container today.
@@ -169,7 +182,7 @@ That covers prompt-shaped products and media pipelines. It does **not** cover, y
 - **custom multi-step pipelines** (your own sequence of steps, not one of the three) — the engine
   already journals arbitrary steps, so this is a workflow-definition surface, not new machinery;
 - **tool calling** — a run cannot call your API mid-flight;
-- **image input** — §5.
+- **video understanding** — video attachments are stored and billed, but frames are your pipeline (§5).
 
 If your app needs one of those, the honest answer is "not this week", not "we'll make it fit". The
 robustness, isolation and billing work underneath is independent of which of these you use.
