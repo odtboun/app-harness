@@ -27,7 +27,7 @@ Rust runtime + Postgres + S3-compatible storage. TypeScript SDK, Swift package, 
 ```bash
 make setup          # once: database, bucket, dependencies
 make dev            # Postgres + MinIO + migrations + demo apps + API :8080 + worker + signal sink
-make e2e            # 39 runtime + 16 workbench + 49 stage-0 checks; must stay green
+make e2e            # 39 runtime + 16 workbench + 72 stage-0 checks; must stay green
 leftspin doctor     # wiring check; --live also calls each model provider once
 ```
 
@@ -88,6 +88,24 @@ for img2img / image-to-video. Media costs land in `usage_records` with unit `ima
 `minute` / `kchar` — not tokens. Generation runs inside a journaled step, so a resumed run replays the
 artifact instead of paying twice.
 
+## Any model, any modality
+
+`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6 and `leftspin-harness/docs/MODEL_BINDINGS.md`. There is no
+adapter per vendor: one executor plus a table of **bindings**, so a new model is a config row.
+
+```bash
+curl -s $API/v1/models -H "authorization: Bearer $JWT"     # what this deployment can do, with prices
+curl -sX POST $API/v1/models/video_understanding \
+  -H "authorization: Bearer $JWT" -H 'content-type: application/json' \
+  -d '{"input":"what happens in this clip?","attachments":["<artifact id>"]}'
+```
+
+Invoking is a **run** (`workflow: model_call`), not a request/response shortcut: journaled, leased,
+replayable, metered — so a two-minute video job survives the app closing, and a replay does not pay
+twice. Capabilities ship as `image`, `video`, `video_understanding`, `stt`, `tts`; an app overrides any
+of them with `config.models` (an array of bindings), and a binding whose key is missing shows
+`available: false` with a reason rather than failing other runs.
+
 ## Deploy
 
 `docs/DEPLOY.md`. One image is a complete backend (`deploy/allinone`); `deploy/vps` adds Caddy and a
@@ -97,12 +115,13 @@ do not bypass it.
 ## Known gaps (do not claim these)
 
 - **Tool calling / agent loops** — a run cannot call the app's own API mid-flight.
-- **Video input to a model** — video attachments are stored, referenced and billed, but no text
-  provider accepts video: without app config `media.frame_extractor` the run is rejected at creation
-  (`media_unsupported`). No ffmpeg is bundled, on either side.
+- **Video as a chat part** — no chat completion provider accepts video. A clip reaches a model through
+  Fal's video understanding (a journaled `video.describe` step) or through caller-supplied frames; the
+  user turn never carries video bytes.
 - **Duplex / streaming audio** — audio in (transcribe) and out (TTS) work; a live voice call does not.
 - **Push to a native app** — delivery is Expo Push today; native apps read the inbox.
-- **Custom multi-step pipelines** — three workflows exist: `chat`, `studio_job`, `subscription_audit`.
+- **Custom multi-step pipelines** — four workflows exist: `chat`, `studio_job`, `subscription_audit`,
+  `model_call` (the generic one-model invocation behind `POST /v1/models/{capability}`).
 - **Semantic caching** — only exact (hash) caching.
 - **Multi-region, SLA, BYOC** — single region; BYOC is a documented boundary, not a feature.
 
