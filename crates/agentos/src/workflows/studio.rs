@@ -49,8 +49,11 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             "kind '{kind}' is not supported (expected image or video)"
         )));
     }
-    // A reference turns the job into img2img / image-to-video. It can be a fresh upload
-    // or a previous generation — a media result is feedable input (MEDIA.md §6).
+    // A reference turns the job into img2img / image-to-video / video-to-video. It can be
+    // a fresh upload or a previous generation — a media result is feedable input
+    // (MEDIA.md §6). A *video* reference only makes sense for `kind: "video"`: Fal's
+    // video-to-video endpoints take `{prompt, video_url}`, and there is no still-image
+    // equivalent for a clip.
     let reference: Option<Attachment> = match ctx
         .run
         .input
@@ -71,9 +74,15 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
                 .into_iter()
                 .next()
                 .ok_or_else(|| AppError::NotFound(format!("attachment not found: {id}")))?;
-            if !reference.is_image() {
+            if reference.is_video() && kind != "video" {
                 return Err(AppError::media_invalid(format!(
-                    "reference {id} is {}, and a studio reference must be an image",
+                    "reference {id} is a video; a video reference needs \"kind\": \"video\" \
+                     (video-to-video), and kind '{kind}' has no clip equivalent"
+                )));
+            }
+            if !reference.is_image() && !reference.is_video() {
+                return Err(AppError::media_invalid(format!(
+                    "reference {id} is {}, and a studio reference must be an image or a video",
                     reference.modality
                 )));
             }
@@ -337,34 +346,39 @@ async fn generate(
                         let _ = tx.send((percent, message.to_string()));
                     });
                 let prompt_for_meta = prompt.clone();
-                let results = if kind == "video" {
-                    let video = io
-                        .media
-                        .generate_video(
-                            VideoRequest {
-                                prompt: prompt.clone(),
-                                duration_sec: 4,
-                                aspect: "16:9".into(),
-                                reference: reference.clone(),
-                            },
-                            progress,
-                        )
-                        .await
-                        .map_err(to_app_error)?;
-                    vec![video]
-                } else {
-                    io.media
-                        .generate_image(
-                            image_request(prompt, negative, 2, seed, reference.clone()),
-                            progress,
-                        )
-                        .await
-                        .map_err(to_app_error)?
-                };
+                // Which route this generation is on (`text_to_video`, `image_to_video`,
+                // `video_to_video`) travels with the artifact's metadata.
+                let results: Vec<(crate::providers::media::MediaResult, String)> =
+                    if kind == "video" {
+                        let request = VideoRequest {
+                            prompt: prompt.clone(),
+                            duration_sec: 4,
+                            aspect: "16:9".into(),
+                            reference: reference.clone(),
+                        };
+                        let mode = request.mode().to_string();
+                        let video = io
+                            .media
+                            .generate_video(request, progress)
+                            .await
+                            .map_err(to_app_error)?;
+                        vec![(video, mode)]
+                    } else {
+                        io.media
+                            .generate_image(
+                                image_request(prompt, negative, 2, seed, reference.clone()),
+                                progress,
+                            )
+                            .await
+                            .map_err(to_app_error)?
+                            .into_iter()
+                            .map(|image| (image, String::new()))
+                            .collect()
+                    };
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;
 
                 let mut out = Vec::new();
-                for result in results {
+                for (result, mode) in results {
                     let cost = result.cost_micros;
                     let content_type = result.content_type.clone();
                     let width = result.width;
@@ -372,22 +386,24 @@ async fn generate(
                     let duration_ms = result.duration_ms;
                     let provider = result.provider.clone();
                     let model = result.model.clone();
-                    let meta = media_meta(
-                        &result,
-                        json!({ "prompt": prompt_for_meta.clone(), "kind": kind.clone() }),
-                    );
+                    let mut extra =
+                        json!({ "prompt": prompt_for_meta.clone(), "kind": kind.clone() });
+                    if !mode.is_empty() {
+                        extra["mode"] = json!(mode);
+                    }
+                    let meta = media_meta(&result, extra);
                     let artifact_kind = if kind == "video" { "video" } else { "image" };
                     let (id, _key) =
                         store_artifact(&io, result.bytes, &content_type, artifact_kind, meta)
                             .await?;
                     let url = artifact_url(&io.cfg, io.tenant.app_id, id);
-                    // The unit is the one the provider bills in (MEDIA.md §8): images by
-                    // image, clips by second.
+                    // The unit is the one the provider bills in (MEDIA.md §8), and it comes
+                    // from the binding: images by image, clips by second.
                     if kind == "video" {
                         let seconds = duration_ms.unwrap_or(1000) as f64 / 1000.0;
-                        meter(&io, "media", seconds, "second", cost).await;
+                        meter(&io, "media", seconds, &result.unit, cost).await;
                     } else {
-                        meter(&io, "media", 1.0, "image", cost).await;
+                        meter(&io, "media", 1.0, &result.unit, cost).await;
                     }
                     io.emit(
                         "artifact.created",
@@ -399,6 +415,7 @@ async fn generate(
                         "url": url,
                         "content_type": content_type,
                         "media_kind": kind,
+                        "mode": if mode.is_empty() { Value::Null } else { json!(mode) },
                         "width": width,
                         "height": height,
                         "duration_ms": duration_ms,

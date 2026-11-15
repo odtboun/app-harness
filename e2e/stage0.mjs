@@ -588,23 +588,107 @@ check(
   String(audioDone.run.output?.transcript ?? "").slice(0, 52)
 );
 
-// Video in is a reference, not a native part: no text provider accepts it and no
-// transcoder is bundled, so without a configured frame extractor it must fail at
-// creation with a typed code, before a run exists to fail later (MEDIA.md §5, §10.3).
+// ── video in: understood, journaled, billed in seconds ──────────────────────
+// MEDIA.md §5 gives a clip two routes: the media provider's video understanding (one
+// journaled call, priced per second) or frames the app already extracted. The dev stack's
+// provider is the mock, which understands clips, so the whole path runs here. The
+// rejection branch — no understanding model and no `media.frame_extractor` — is a 422 at
+// creation whose message names `FAL_VIDEO_UNDERSTANDING_MODEL`; that branch is asserted in
+// crates/agentos/src/api/runs.rs, because it takes a provider *without* the capability.
 const videoAttachment = await attachment(mediaToken, {
-  data: Buffer.from("\u0000\u0000\u0000\u0018ftypisom\u0000\u0000\u0000\u0000", "binary").toString("base64"),
+  // An ftyp/isom box header is enough: no decoder sits on either side of the contract
+  // (§11), so a "real" mp4 would prove nothing extra. The duration is declared, the way a
+  // client that knows its own clip would declare it.
+  data: Buffer.from(
+    "\u0000\u0000\u0000\u0018ftypisom\u0000\u0000\u0002\u0000isomiso2avc1mp41",
+    "binary"
+  ).toString("base64"),
   mime: "video/mp4",
   modality: "video",
   name: "clip.mp4",
-});
-const unsupported = await http("POST", "/v1/runs", {
-  token: mediaToken,
-  body: { workflow: "chat", input: { message: "watch this" }, attachments: [videoAttachment.body.attachment.id] },
+  duration_ms: 2000,
 });
 check(
-  "video without a frame extractor is rejected at creation with media_unsupported",
-  unsupported.status === 422 && unsupported.body.error?.code === "media_unsupported",
-  `status=${unsupported.status} ${unsupported.body.error?.code ?? ""}`
+  "a video attachment uploads and round-trips its modality and duration",
+  videoAttachment.status === 201 &&
+    videoAttachment.body.attachment?.modality === "video" &&
+    videoAttachment.body.attachment?.mime === "video/mp4" &&
+    videoAttachment.body.attachment?.duration_ms === 2000,
+  `status=${videoAttachment.status} ${videoAttachment.body.attachment?.modality} ${
+    videoAttachment.body.attachment?.duration_ms
+  } ms`
+);
+
+const usageBeforeVideo = await http("GET", "/v1/usage?window=month", { token: mediaToken });
+const videoSecondsBefore =
+  (usageBeforeVideo.body.user?.by_unit ?? []).find((u) => u.unit === "second")?.quantity ?? 0;
+
+const videoChat = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: {
+    workflow: "chat",
+    input: { message: "what happens at the end of this clip" },
+    attachments: [videoAttachment.body.attachment.id],
+  },
+});
+const videoChatDone = await finished(mediaToken, videoChat.body.run_id, "video chat run");
+const describeStep = (videoChatDone.steps ?? []).find((s) => s.name === "video.describe");
+const description = String(videoChatDone.run.output?.video_description ?? "");
+check(
+  "a video attachment is described inside a journaled video.describe step",
+  videoChatDone.run.status === "completed" && describeStep?.status === "completed",
+  describeStep ? `video.describe ${describeStep.status}` : "no video.describe step"
+);
+check(
+  "the description reaches the output, names the clip, and records its route",
+  /Mock description/.test(description) &&
+    description.includes("clip.mp4") &&
+    videoChatDone.run.output?.video_route === "media_provider",
+  `${videoChatDone.run.output?.video_route} · ${description.slice(0, 56)}`
+);
+const usageAfterVideo = await http("GET", "/v1/usage?window=month", { token: mediaToken });
+const videoSecondsAfter =
+  (usageAfterVideo.body.user?.by_unit ?? []).find((u) => u.unit === "second")?.quantity ?? 0;
+check(
+  "video understanding is billed in seconds, not tokens",
+  videoSecondsAfter >= videoSecondsBefore + 2,
+  `${videoSecondsBefore}s → ${videoSecondsAfter}s`
+);
+const videoChatUsage = await http("GET", "/v1/usage?window=month", { token: mediaToken });
+const understandRow = (videoChatUsage.body.user?.by_kind ?? []).find(
+  (k) => k.kind === "understand_video"
+);
+check(
+  "the understanding call is metered as its own kind",
+  Boolean(understandRow) && understandRow.cost_micros > 0,
+  `${understandRow?.kind}: ${understandRow?.quantity}s, ${understandRow?.cost_micros}µ$`
+);
+
+// The same exactly-once property the generated artifacts have (MEDIA.md §10.7): a replayed
+// run reads the description back out of the journal instead of paying the provider again.
+const videoReplay = await http(
+  "POST",
+  `/v1/admin/apps/${luma.id}/runs/${videoChat.body.run_id}/replay`,
+  { admin: luma.secret_key, body: { use_journal: true } }
+);
+const videoReplayDone = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${videoReplay.body.run_id}`, { token: mediaToken });
+    return ["completed", "failed"].includes(d.body.run?.status) ? d.body : null;
+  },
+  { label: "video replay" }
+);
+const videoReplayEvents = await events(videoReplay.body.run_id, luma);
+const usageAfterReplay = await http("GET", "/v1/usage?window=month", { token: mediaToken });
+const videoSecondsReplayed =
+  (usageAfterReplay.body.user?.by_unit ?? []).find((u) => u.unit === "second")?.quantity ?? 0;
+check(
+  "replaying the run does not understand the clip a second time",
+  videoReplayDone.run.output?.video_description === videoChatDone.run.output?.video_description &&
+    videoReplayEvents.filter((e) => e.type === "step.started").length === 0 &&
+    videoReplayEvents.filter((e) => e.type === "media.described").length === 0 &&
+    videoSecondsReplayed === videoSecondsAfter,
+  `${videoReplayEvents.length} events, ${videoSecondsAfter}s → ${videoSecondsReplayed}s`
 );
 
 const voiceRun = await http("POST", "/v1/runs", {
@@ -733,9 +817,60 @@ const badReference = await http("POST", "/v1/runs", {
   body: { workflow: "studio_job", input: { prompt: "x", reference: audio.body.attachment.id } },
 });
 check(
-  "a non-image reference is rejected at creation, before the run exists",
+  "a reference that is neither an image nor a video is rejected at creation, before the run exists",
   badReference.status === 400 && badReference.body.error?.code === "media_invalid",
   `status=${badReference.status} ${badReference.body.error?.code ?? ""}`
+);
+
+// A **video** reference makes the same job video-to-video (MEDIA.md §6): Fal's Kling / Wan /
+// LTX-2 endpoints take `{prompt, video_url}`, so the reference travels as a URL, not bytes.
+// The artifact records which route produced it, so "why is this a different clip" is
+// answerable from the artifact alone.
+const v2vRun = await http("POST", "/v1/runs", {
+  token: mediaToken,
+  body: {
+    workflow: "studio_job",
+    input: {
+      prompt: "restyle this clip as dusk",
+      kind: "video",
+      reference: videoAttachment.body.attachment.id,
+    },
+  },
+});
+const v2vWaiting = await until(
+  async () => {
+    const d = await http("GET", `/v1/runs/${v2vRun.body.run_id}`, { token: mediaToken });
+    return d.body.run?.status === "waiting" ? d.body : null;
+  },
+  { label: "video-to-video approval gate" }
+);
+await http("POST", `/v1/runs/${v2vRun.body.run_id}/approve`, {
+  token: mediaToken,
+  body: { approval_id: v2vWaiting.approvals.find((a) => a.status === "pending").id, decision: "approve" },
+});
+const v2vDone = await finished(mediaToken, v2vRun.body.run_id, "video-to-video run");
+const v2vArtifact = (v2vDone.artifacts ?? []).find((a) => a.kind === "video");
+check(
+  "a studio job with kind=video and a video reference runs video-to-video",
+  v2vDone.run.status === "completed" &&
+    v2vArtifact?.meta?.mode === "video_to_video" &&
+    v2vDone.run.output?.video?.mode === "video_to_video",
+  `${v2vArtifact?.meta?.mode} → ${v2vArtifact?.content_type}`
+);
+
+// An attachment with no URL is `media_invalid` on the **live** Fal path — `video_url` is the
+// only input Fal accepts — and that is asserted where it can be reached without a key:
+// providers::media::tests::fal_understanding_needs_a_fetchable_url_before_any_spend.
+// The mock derives the description from metadata alone, so the truthful assertion here is
+// the complementary one: the run input carries *no* url at all (nothing user-scoped is
+// journalled, MEDIA.md §10.2) and the run still completes.
+const storedVideo = (videoChatDone.run.input.attachments ?? []).find(
+  (a) => a.id === videoAttachment.body.attachment.id
+);
+check(
+  "the journalled video attachment carries no url, and the mock needs none",
+  Boolean(storedVideo) && storedVideo.url === undefined && videoChatDone.run.status === "completed",
+  `url=${String(storedVideo?.url)} status=${videoChatDone.run.status} (live Fal path: unit test)`
 );
 
 // An attachment that belongs to somebody else must be indistinguishable from one that
@@ -768,6 +903,12 @@ check(
   Boolean(plainDone.run.app_prefix_hash) &&
     plainDone.run.app_prefix_hash === imageDone.run.app_prefix_hash,
   String(imageDone.run.app_prefix_hash ?? "missing").slice(0, 16)
+);
+check(
+  "a video attachment does not change app_prefix_hash either",
+  Boolean(plainDone.run.app_prefix_hash) &&
+    plainDone.run.app_prefix_hash === videoChatDone.run.app_prefix_hash,
+  String(videoChatDone.run.app_prefix_hash ?? "missing").slice(0, 16)
 );
 
 console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — stage-0 additions: ${results.length - failures}/${results.length} checks`);

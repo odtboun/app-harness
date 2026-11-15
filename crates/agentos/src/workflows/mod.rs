@@ -307,6 +307,7 @@ pub fn media_meta(result: &crate::providers::media::MediaResult, extra: Value) -
     let mut meta = json!({
         "provider": result.provider,
         "model": result.model,
+        "unit": result.unit,
         "cost_micros": result.cost_micros,
     });
     if let Some(width) = result.width {
