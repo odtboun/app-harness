@@ -35,6 +35,8 @@ maritime env set my-app \
   PUBLIC_BASE_URL=https://<name>-8080.on.boat.dev \
   LLM_PROVIDER=openrouter OPENROUTER_API_KEY=sk-or-... \
   MEDIA_PROVIDER=fal FAL_KEY=... \
+  # per-capability model ids (empty = that capability is unavailable, not silently mocked)
+  FAL_VIDEO_UNDERSTANDING_MODEL=fal-ai/video-understanding FAL_VIDEO_MODEL=fal-ai/kling-video/... \
   --reload
 ```
 
