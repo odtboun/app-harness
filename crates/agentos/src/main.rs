@@ -310,8 +310,14 @@ async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()>
     let bindings = media.model_bindings();
     println!("  media bindings {}", bindings.len());
     for binding in &bindings {
+        // The same availability `GET /v1/models` reports (MODEL_BINDINGS.md §5). A key that
+        // is missing is a reason to say so, not a reason to refuse to boot.
+        let unavailable = binding
+            .unavailable(cfg)
+            .map(|reason| format!(" · unavailable: {reason}"))
+            .unwrap_or_default();
         println!(
-            "    {:<18} {:<34} {} · {}µ$/{}{}",
+            "    {:<18} {:<34} {} · {}µ$/{}{}{}",
             binding.capability,
             binding.model,
             binding.transport,
@@ -322,6 +328,7 @@ async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()>
                 .as_deref()
                 .map(|env| format!(" · key via {env}"))
                 .unwrap_or_default(),
+            unavailable,
         );
     }
     println!(

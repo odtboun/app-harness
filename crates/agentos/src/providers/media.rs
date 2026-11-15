@@ -171,6 +171,74 @@ pub struct MediaResult {
     pub prompt: String,
 }
 
+/// What one call wants to put into a binding (`MODEL_BINDINGS.md` §3): a fixed context,
+/// never a free-form map. Attachments arrive with a minted, signed url — the executor
+/// never sees a user token and never sees bytes.
+#[derive(Debug, Clone, Default)]
+pub struct Invocation {
+    /// The caller's text: a question for understanding, a prompt for generation.
+    pub prompt: Option<String>,
+    pub video: Option<Attachment>,
+    pub image: Option<Attachment>,
+    pub audio: Option<Attachment>,
+    /// Requested output length for a generation call (seconds).
+    pub duration_sec: Option<u32>,
+    pub aspect: Option<String>,
+    /// `detailed_analysis` — the understanding binding's own toggle.
+    pub detailed: Option<bool>,
+    /// A synthesis voice. Not part of the fixed field vocabulary (§2), so it rides beside
+    /// `fields.extras` the way Fal's own payloads do.
+    pub voice: Option<String>,
+}
+
+/// One answer from one binding: text for understanding/transcription, bytes for
+/// generation and synthesis, and the quantity the money came from.
+#[derive(Debug, Clone)]
+pub struct ModelOutcome {
+    pub text: Option<String>,
+    pub bytes: Option<Vec<u8>>,
+    pub content_type: Option<String>,
+    /// What the call is *about*: `video` for understanding, `audio` for stt/tts.
+    pub modality: String,
+    pub provider: String,
+    pub model: String,
+    /// The binding's unit, carried so the workflow meters instead of assuming.
+    pub unit: String,
+    /// How many units were billed — seconds, minutes, kchar or images.
+    pub quantity: f64,
+    pub cost_micros: i64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<i64>,
+}
+
+/// What one call is billed for, in the unit the binding names (`MODEL_BINDINGS.md` §2).
+/// Rounded up where the vendor does: a provider does not discount a partial second, and a
+/// ceil here is the same arithmetic `MEDIA.md` §8 documents for understanding.
+pub fn billed_quantity(unit: &str, invocation: &Invocation) -> f64 {
+    let media_ms = invocation
+        .video
+        .as_ref()
+        .or(invocation.audio.as_ref())
+        .and_then(|a| a.duration_ms)
+        .unwrap_or(0)
+        .max(0);
+    match unit {
+        "second" => invocation
+            .duration_sec
+            .map(|secs| f64::from(secs.max(1)))
+            .unwrap_or_else(|| (media_ms as f64 / 1000.0).max(1.0).ceil()),
+        "minute" => media_ms as f64 / 60_000.0,
+        "kchar" => invocation
+            .prompt
+            .as_deref()
+            .map(|prompt| prompt.chars().count() as f64 / 1000.0)
+            .unwrap_or(0.0),
+        // `image`, and anything a provider sells per request.
+        _ => 1.0,
+    }
+}
+
 pub type ProgressSink = Arc<dyn Fn(u8, &str) + Send + Sync>;
 
 /// For calls that have no progress to report (transcription, speech).
@@ -188,6 +256,15 @@ pub trait Media: Send + Sync {
     fn model_bindings(&self) -> Vec<ModelBinding> {
         Vec::new()
     }
+    /// One call, against one binding — the single executor every model path shares
+    /// (`MODEL_BINDINGS.md` §1, §4). `chat`, `studio_job` and `model_call` all end here, so
+    /// a new model stays a config row rather than a second code path.
+    async fn invoke(
+        &self,
+        binding: &ModelBinding,
+        request: Invocation,
+        progress: ProgressSink,
+    ) -> anyhow::Result<ModelOutcome>;
     async fn generate_image(
         &self,
         req: ImageRequest,
@@ -239,6 +316,16 @@ fn content_type_from_url(url: &str) -> String {
         }
     }
     "application/octet-stream".to_string()
+}
+
+/// `images.0.url` sits beside `images.0.width` in Fal's payloads, so the artifact records
+/// a size the provider reported rather than one this runtime invented (there is no image
+/// decoder here on purpose — MEDIA.md §11).
+fn sibling_dimension(response: &Value, path: &str, field: &str) -> Option<u32> {
+    let base = path.strip_suffix(".url")?;
+    crate::providers::binding::get_path(response, &format!("{base}.{field}"))?
+        .as_u64()
+        .map(|value| value as u32)
 }
 
 impl Fal {
@@ -412,9 +499,11 @@ impl Fal {
     ) -> anyhow::Result<Value> {
         let legacy = ModelBinding {
             capability: "adhoc".into(),
+            provider: "fal".into(),
             model: model.to_string(),
             endpoint: None,
             transport: crate::providers::binding::TRANSPORT_QUEUE.into(),
+            auth: None,
             auth_header: "Authorization".into(),
             auth_env: Some("FAL_KEY".into()),
             auth_scheme: "Key".into(),
@@ -468,6 +557,140 @@ impl Media for Fal {
 
     fn model_bindings(&self) -> Vec<ModelBinding> {
         self.bindings.clone()
+    }
+
+    /// The one executor (`MODEL_BINDINGS.md` §1). The binding names the endpoint, the
+    /// header, the fields and the result path; this function only does the HTTP the
+    /// transport asks for, reads the answer out of the declared path, and bills in the
+    /// declared unit.
+    async fn invoke(
+        &self,
+        binding: &ModelBinding,
+        request: Invocation,
+        progress: ProgressSink,
+    ) -> anyhow::Result<ModelOutcome> {
+        if binding.model.trim().is_empty() {
+            return Err(MediaError::Unsupported(format!(
+                "{} is not configured for provider 'fal'",
+                binding.capability
+            ))
+            .into());
+        }
+        // Unavailable now (no key, unimplemented transport) is the same failure
+        // `GET /v1/models` reports — raised before any HTTP call, never a 500.
+        if let Some(reason) = binding.unavailable(&self.cfg) {
+            return Err(MediaError::Unsupported(reason).into());
+        }
+        // §3: a capability that receives a modality it cannot pass to the model is
+        // `media_invalid` **before** any HTTP call — and so is a media input with no
+        // reachable url, because Fal takes urls and never bytes.
+        for (attachment, field) in [
+            (request.video.as_ref(), binding.fields.video_url.as_ref()),
+            (request.image.as_ref(), binding.fields.image_url.as_ref()),
+            (request.audio.as_ref(), binding.fields.audio_url.as_ref()),
+        ] {
+            let Some(attachment) = attachment else {
+                continue;
+            };
+            if field.is_none() {
+                return Err(MediaError::Invalid(format!(
+                    "binding '{}' has no field for the {} input",
+                    binding.model, attachment.modality
+                ))
+                .into());
+            }
+            Self::reference_url(attachment, &binding.capability)?;
+        }
+        let mut body = binding.request_body(&BindingInputs {
+            prompt: request.prompt.as_deref(),
+            video_url: request.video.as_ref().and_then(|a| a.url.as_deref()),
+            image_url: request.image.as_ref().and_then(|a| a.url.as_deref()),
+            audio_url: request.audio.as_ref().and_then(|a| a.url.as_deref()),
+            duration_sec: request.duration_sec,
+            aspect: request.aspect.as_deref(),
+            detailed: request.detailed,
+        });
+        // `voice` is not in the fixed field vocabulary (§2), so a caller-supplied voice
+        // rides beside `fields.extras` — the same place Fal's own payloads put it.
+        if let Some(voice) = request.voice.as_deref() {
+            if let Some(body) = body.as_object_mut() {
+                body.insert("voice".into(), json!(voice));
+            }
+        }
+        progress(5, "queued");
+        let response = self.execute(binding, body, &progress).await?;
+        let (path, answer) = binding.result_with_path(&response).ok_or_else(|| {
+            MediaError::Provider(format!(
+                "{}: no answer at {:?} in {response}",
+                binding.model, binding.result_paths
+            ))
+        })?;
+        let quantity = billed_quantity(&binding.unit, &request);
+        // Integer money: one rounding, at the end, and never a float on the wire.
+        let cost_micros = (binding.price_micros as f64 * quantity).round() as i64;
+        let provider = binding.provider_or("fal").to_string();
+        let model = binding.model.clone();
+        let unit = binding.unit.clone();
+        let media_duration_ms = request
+            .video
+            .as_ref()
+            .or(request.audio.as_ref())
+            .and_then(|a| a.duration_ms);
+
+        // Text out: understanding and transcription. Everything else answers with a url
+        // the vendor hosts, which the runtime downloads and stores as an artifact.
+        let text_answer = matches!(binding.capability.as_str(), "video_understanding" | "stt");
+        if text_answer {
+            progress(100, "done");
+            return Ok(ModelOutcome {
+                text: Some(answer),
+                bytes: None,
+                content_type: None,
+                modality: if binding.capability == "stt" {
+                    "audio".into()
+                } else {
+                    "video".into()
+                },
+                provider,
+                model,
+                unit,
+                quantity,
+                cost_micros,
+                width: None,
+                height: None,
+                duration_ms: media_duration_ms,
+            });
+        }
+        let bytes = self.download(&answer).await?;
+        let content_type = content_type_from_url(&answer);
+        let duration_ms = match binding.capability.as_str() {
+            "video" => request
+                .duration_sec
+                .map(|secs| i64::from(secs.max(1)) * 1000)
+                .or(media_duration_ms),
+            "tts" if content_type == "audio/wav" => crate::providers::wav::duration_ms(&bytes),
+            _ => None,
+        };
+        progress(100, "done");
+        Ok(ModelOutcome {
+            text: None,
+            bytes: Some(bytes),
+            content_type: Some(content_type),
+            modality: match binding.capability.as_str() {
+                "image" => "image",
+                "tts" => "audio",
+                _ => "video",
+            }
+            .into(),
+            provider,
+            model,
+            unit,
+            quantity,
+            cost_micros,
+            width: sibling_dimension(&response, &path, "width"),
+            height: sibling_dimension(&response, &path, "height"),
+            duration_ms,
+        })
     }
 
     async fn generate_image(
@@ -615,46 +838,36 @@ impl Media for Fal {
         })
     }
 
-    /// `fal-ai/video-understanding`: `{video_url, prompt, detailed_analysis}` → `{output}`,
-    /// and `fal-ai/marlin` answering `{text}` — one executor, both shapes, because the
-    /// payload and the result path are the binding's business (`providers::binding`).
+    /// `fal-ai/video-understanding` (`{output}`) and `fal-ai/marlin` (`{text}`) are the
+    /// same call to the same executor: the payload and the result path are the binding's
+    /// business (`providers::binding`). This is why `chat` needs no media code of its own.
     async fn understand_video(
         &self,
         attachment: &Attachment,
         prompt: &str,
         detailed: bool,
     ) -> anyhow::Result<VideoUnderstanding> {
-        let binding = self.binding("video_understanding")?;
-        if !attachment.is_video() {
-            return Err(MediaError::Invalid(format!(
-                "video understanding needs a video attachment, got {}",
-                attachment.modality
-            ))
-            .into());
-        }
-        // Fal takes a URL, never bytes: no fetchable url is `media_invalid` before any
-        // spend (MEDIA.md §5). The url is HMAC-signed and bound to the artifact id, so
-        // nothing user-scoped is handed to a third party.
-        let video_url = Self::reference_url(attachment, "video understanding")?;
-        let body = binding.request_body(&BindingInputs {
-            prompt: Some(prompt),
-            video_url: Some(&video_url),
-            detailed: Some(detailed),
-            ..Default::default()
-        });
-        let result = self.execute(binding, body, &silent_sink()).await?;
-        let text = binding
-            .result(&result)
-            .ok_or_else(|| MediaError::Provider(format!("fal: no description in {result}")))?;
+        let binding = self.binding("video_understanding")?.clone();
         let duration_ms = attachment.duration_ms.unwrap_or(0).max(0);
-        let seconds = (duration_ms as f64 / 1000.0).max(1.0).ceil() as i64;
+        let outcome = self
+            .invoke(
+                &binding,
+                Invocation {
+                    prompt: Some(prompt.to_string()),
+                    video: Some(attachment.clone()),
+                    detailed: Some(detailed),
+                    ..Default::default()
+                },
+                silent_sink(),
+            )
+            .await?;
         Ok(VideoUnderstanding {
-            text,
+            text: outcome.text.unwrap_or_default(),
             duration_ms,
-            provider: "fal".into(),
-            model: binding.model.clone(),
-            unit: binding.unit.clone(),
-            cost_micros: binding.price_micros * seconds,
+            provider: outcome.provider,
+            model: outcome.model,
+            unit: outcome.unit,
+            cost_micros: outcome.cost_micros,
         })
     }
 
@@ -717,6 +930,138 @@ impl Media for MockMedia {
     /// is what lets an offline `GET /v1/models` describe what the suite exercises.
     fn model_bindings(&self) -> Vec<ModelBinding> {
         ModelBinding::mock_defaults(&self.cfg)
+    }
+
+    /// The mock executes every capability the daemon does, so `model_call` is exercised
+    /// offline end to end — with real bytes (PNG, WAV, GIF) and deterministic text, which
+    /// is what lets the suite assert formats and costs instead of trusting them.
+    async fn invoke(
+        &self,
+        binding: &ModelBinding,
+        request: Invocation,
+        progress: ProgressSink,
+    ) -> anyhow::Result<ModelOutcome> {
+        let quantity = billed_quantity(&binding.unit, &request);
+        let cost_micros = (binding.price_micros as f64 * quantity).round() as i64;
+        let prompt = request.prompt.clone().unwrap_or_default();
+        let finish = |result: MediaResult| ModelOutcome {
+            text: None,
+            bytes: Some(result.bytes),
+            content_type: Some(result.content_type),
+            modality: result.modality,
+            provider: "mock".into(),
+            model: binding.model.clone(),
+            unit: binding.unit.clone(),
+            quantity,
+            cost_micros,
+            width: result.width,
+            height: result.height,
+            duration_ms: result.duration_ms,
+        };
+        match binding.capability.as_str() {
+            "image" => {
+                let seed = crate::prompt::estimate_tokens(&prompt) as u64;
+                let images = self
+                    .generate_image(
+                        ImageRequest {
+                            prompt,
+                            negative_prompt: None,
+                            count: 1,
+                            width: 768,
+                            height: 960,
+                            seed,
+                            variant: (seed % 4) as u8,
+                            // A still input makes this img2img, exactly like studio_job.
+                            reference: request.image.clone(),
+                        },
+                        progress,
+                    )
+                    .await?;
+                let first = images
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| MediaError::Provider("mock produced no image".into()))?;
+                Ok(finish(first))
+            }
+            "video" => {
+                let video = self
+                    .generate_video(
+                        VideoRequest {
+                            prompt,
+                            duration_sec: request.duration_sec.unwrap_or(4),
+                            aspect: request.aspect.clone().unwrap_or_else(|| "16:9".to_string()),
+                            // A clip reference is video-to-video, a still is image-to-video.
+                            reference: request.video.clone().or(request.image.clone()),
+                        },
+                        progress,
+                    )
+                    .await?;
+                Ok(finish(video))
+            }
+            "video_understanding" => {
+                let attachment = request.video.clone().ok_or_else(|| {
+                    MediaError::Invalid("video understanding needs a video attachment".into())
+                })?;
+                let understanding = self
+                    .understand_video(
+                        &attachment,
+                        request.prompt.as_deref().unwrap_or_default(),
+                        request.detailed.unwrap_or(false),
+                    )
+                    .await?;
+                Ok(ModelOutcome {
+                    text: Some(understanding.text),
+                    bytes: None,
+                    content_type: None,
+                    modality: "video".into(),
+                    provider: "mock".into(),
+                    model: binding.model.clone(),
+                    unit: binding.unit.clone(),
+                    quantity,
+                    cost_micros,
+                    width: None,
+                    height: None,
+                    duration_ms: Some(understanding.duration_ms),
+                })
+            }
+            "stt" => {
+                let attachment = request
+                    .audio
+                    .clone()
+                    .ok_or_else(|| MediaError::Invalid("stt needs an audio attachment".into()))?;
+                let transcription = self.transcribe(&attachment).await?;
+                Ok(ModelOutcome {
+                    text: Some(transcription.text),
+                    bytes: None,
+                    content_type: None,
+                    modality: "audio".into(),
+                    provider: "mock".into(),
+                    model: binding.model.clone(),
+                    unit: binding.unit.clone(),
+                    quantity,
+                    cost_micros,
+                    width: None,
+                    height: None,
+                    duration_ms: Some(transcription.duration_ms),
+                })
+            }
+            "tts" => {
+                if prompt.trim().is_empty() {
+                    return Err(MediaError::Invalid("tts needs input text".into()).into());
+                }
+                let audio = self
+                    .speak(SpeechRequest {
+                        text: prompt,
+                        voice: request.voice.clone(),
+                    })
+                    .await?;
+                Ok(finish(audio))
+            }
+            other => Err(MediaError::Unsupported(format!(
+                "capability '{other}' is not implemented by the mock provider"
+            ))
+            .into()),
+        }
     }
 
     async fn generate_image(

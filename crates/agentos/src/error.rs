@@ -33,6 +33,12 @@ pub enum AppError {
     /// `media_provider_error` — the media provider itself failed; retryable per its status.
     #[error("{0}")]
     MediaProviderError(String),
+    /// `model_unsupported` — this deployment has no usable binding for the capability, or
+    /// the binding it has cannot run right now (a missing key, an unimplemented transport).
+    /// `MODEL_BINDINGS.md` §5: `GET /v1/models` reports the same fact as `available: false`,
+    /// and an invoke is a typed 4xx **before** a run is queued — never a 500.
+    #[error("{0}")]
+    ModelUnsupported(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
     #[error(transparent)]
@@ -54,6 +60,9 @@ impl AppError {
     pub fn media_provider_error(message: impl Into<String>) -> Self {
         Self::MediaProviderError(format!("media_provider_error: {}", message.into()))
     }
+    pub fn model_unsupported(message: impl Into<String>) -> Self {
+        Self::ModelUnsupported(format!("model_unsupported: {}", message.into()))
+    }
 
     pub fn code(&self) -> &'static str {
         match self {
@@ -68,6 +77,7 @@ impl AppError {
             AppError::MediaInvalid(_) => "media_invalid",
             AppError::MediaTooLarge(_) => "media_too_large",
             AppError::MediaProviderError(_) => "media_provider_error",
+            AppError::ModelUnsupported(_) => "model_unsupported",
             AppError::Sqlx(sqlx::Error::RowNotFound) => "not_found",
             _ => "internal_error",
         }
@@ -90,6 +100,9 @@ impl IntoResponse for AppError {
             AppError::MediaInvalid(_) => StatusCode::BAD_REQUEST,
             AppError::MediaTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::MediaProviderError(_) => StatusCode::BAD_GATEWAY,
+            // A capability this deployment cannot run is a request the caller can fix by
+            // asking `GET /v1/models` — not a server fault.
+            AppError::ModelUnsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::Sqlx(sqlx::Error::RowNotFound) => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };

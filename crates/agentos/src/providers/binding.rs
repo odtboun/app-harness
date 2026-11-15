@@ -38,6 +38,15 @@ fn default_auth_scheme() -> String {
     "Key".into()
 }
 
+/// The capabilities the runtime knows how to execute (`MODEL_BINDINGS.md` §2, §7). A
+/// binding may only claim one of these: the vocabulary is what makes
+/// `GET /v1/models` and `POST /v1/models/{capability}` two routes rather than a stringly
+/// API that fails at the provider.
+pub const CAPABILITIES: [&str; 5] = ["image", "video", "video_understanding", "stt", "tts"];
+
+/// The units a provider bills in (`MODEL_BINDINGS.md` §2, MEDIA.md §8).
+pub const UNITS: [&str; 4] = ["image", "second", "minute", "kchar"];
+
 /// Which request-body field receives which input. A `None` means the model takes no such
 /// input, and the field is omitted — never sent as an empty string, which a provider would
 /// read as "here is an empty prompt".
@@ -76,12 +85,29 @@ pub struct BindingInputs<'a> {
     pub detailed: Option<bool>,
 }
 
+/// The documented `auth` object (`MODEL_BINDINGS.md` §2): `{header, scheme, env}`. Accepted
+/// beside the flat `auth_header` / `auth_scheme` / `auth_env` fields that `MEDIA_BINDINGS`
+/// shipped first, and folded into them on load — one representation at call time.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AuthSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+}
+
 /// One (provider, model, capability) in declarative form.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelBinding {
     /// `image` | `video` | `video_understanding` | `stt` | `tts` — one capability per
     /// binding, because a single model id cannot serve several operations.
     pub capability: String,
+    /// Free label for reporting (`fal`, `openai`, `replicate`, `local`). Empty means
+    /// "whatever provider this deployment runs", which is what `GET /v1/models` reports.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
     pub model: String,
     /// Full URL. Defaults to `{media.base_url}/{model}` when omitted, which is Fal's
     /// queue layout; a model hosted elsewhere just states its URL.
@@ -90,6 +116,10 @@ pub struct ModelBinding {
     /// `queue` (POST a job, poll `status_url`) or `sync` (the POST returns the answer).
     #[serde(default = "default_transport")]
     pub transport: String,
+    /// The nested `auth` object from §2, when the caller wrote the binding the way the
+    /// document does. Folded into the flat fields by `normalise`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthSpec>,
     /// The header the credential travels in. Empty means the endpoint is unauthenticated
     /// (the mock, or a self-hosted model).
     #[serde(default = "default_auth_header")]
@@ -110,10 +140,31 @@ pub struct ModelBinding {
     pub result_paths: Vec<String>,
     /// The unit the provider bills in (`MEDIA.md` §8): image | second | minute | kchar.
     pub unit: String,
+    /// Integer micro-USD per unit. No float money anywhere. `price_micros_per_unit` is
+    /// accepted as an alias because that is the field name in `MODEL_BINDINGS.md` §2;
+    /// the shorter one is what `MEDIA_BINDINGS` already ships.
+    #[serde(alias = "price_micros_per_unit")]
     pub price_micros: i64,
 }
 
 impl ModelBinding {
+    /// Fold the nested `auth` object into the flat fields, so nothing downstream has to
+    /// know which spelling the config used.
+    pub fn normalise(mut self) -> Self {
+        if let Some(auth) = self.auth.take() {
+            if let Some(header) = auth.header.filter(|h| !h.trim().is_empty()) {
+                self.auth_header = header;
+            }
+            if let Some(scheme) = auth.scheme {
+                self.auth_scheme = scheme;
+            }
+            if let Some(env) = auth.env.filter(|e| !e.trim().is_empty()) {
+                self.auth_env = Some(env);
+            }
+        }
+        self
+    }
+
     pub fn endpoint(&self, base_url: &str) -> String {
         match &self.endpoint {
             Some(endpoint) if !endpoint.trim().is_empty() => endpoint.clone(),
@@ -166,6 +217,145 @@ impl ModelBinding {
         })
     }
 
+    /// The first result path that resolves, with the path that won. A generation result
+    /// carries its dimensions beside the url (`images.0.width` beside `images.0.url`), so
+    /// knowing which path answered is what lets the artifact record a size it did not
+    /// invent.
+    pub fn result_with_path(&self, response: &Value) -> Option<(String, String)> {
+        self.result_paths.iter().find_map(|path| {
+            get_path(response, path)
+                .and_then(|v| v.as_str())
+                .map(|value| (path.clone(), value.to_string()))
+        })
+    }
+
+    /// The provider label to report: the binding's own, or the deployment's.
+    pub fn provider_or<'a>(&'a self, fallback: &'a str) -> &'a str {
+        if self.provider.trim().is_empty() {
+            fallback
+        } else {
+            self.provider.trim()
+        }
+    }
+
+    /// Why this binding cannot run right now, in the words `GET /v1/models` reports
+    /// (`MODEL_BINDINGS.md` §5). **Never contains a credential** — only the name of the
+    /// environment variable the key is read from, so a deployment can always say what it
+    /// can do without leaking what it holds.
+    pub fn unavailable(&self, cfg: &Config) -> Option<String> {
+        if self.model.trim().is_empty() {
+            return Some("no model id configured".into());
+        }
+        if self.transport != TRANSPORT_SYNC && self.transport != TRANSPORT_QUEUE {
+            return Some(format!(
+                "transport '{}' is not implemented (sync|queue)",
+                self.transport
+            ));
+        }
+        if !UNITS.contains(&self.unit.as_str()) {
+            return Some(format!(
+                "unit '{}' is not a unit a provider bills in ({UNITS:?})",
+                self.unit
+            ));
+        }
+        // The mock never leaves the process, so it needs no credential.
+        if self
+            .endpoint
+            .as_deref()
+            .map(|e| e.trim_start().starts_with("mock://"))
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        let env = self
+            .auth_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        match env {
+            // An endpoint that authenticates by nothing is available by construction.
+            None => None,
+            Some(name) => {
+                let set = std::env::var(name)
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false);
+                // The executor falls back to the provider key in config when the named
+                // variable is absent, so "available" has to mean the same thing here.
+                let fallback = !cfg.media.api_key.trim().is_empty();
+                if set || fallback {
+                    None
+                } else {
+                    Some(format!("credential {name} is not set"))
+                }
+            }
+        }
+    }
+
+    /// Strict at save (`MODEL_BINDINGS.md` §6): a binding that cannot be executed is
+    /// rejected here, with a message a caller can act on, instead of becoming a run that
+    /// dies at its first step.
+    pub fn validate(&self) -> Result<(), String> {
+        if !CAPABILITIES.contains(&self.capability.as_str()) {
+            return Err(format!(
+                "capability '{}' is not one of {CAPABILITIES:?}",
+                self.capability
+            ));
+        }
+        if self.model.trim().is_empty() {
+            return Err("model is required".into());
+        }
+        if self.transport != TRANSPORT_SYNC && self.transport != TRANSPORT_QUEUE {
+            return Err(format!(
+                "transport '{}' is not implemented (sync|queue)",
+                self.transport
+            ));
+        }
+        if !UNITS.contains(&self.unit.as_str()) {
+            return Err(format!("unit '{}' is not one of {UNITS:?}", self.unit));
+        }
+        if self.price_micros < 0 {
+            return Err("price_micros_per_unit must be >= 0".into());
+        }
+        if self.result_paths.is_empty() {
+            return Err(
+                "result_paths is required: it is how the answer is read out of the response".into(),
+            );
+        }
+        if self.result_paths.iter().any(|path| path.trim().is_empty()) {
+            return Err("result_paths cannot contain an empty path".into());
+        }
+        if let Some(endpoint) = self.endpoint.as_deref().map(str::trim) {
+            if !(endpoint.is_empty()
+                || endpoint.starts_with("http://")
+                || endpoint.starts_with("https://")
+                || endpoint.starts_with("mock://"))
+            {
+                return Err(format!(
+                    "endpoint '{endpoint}' must be an absolute http(s) url"
+                ));
+            }
+        }
+        if let Some(env) = self.auth_env.as_deref() {
+            let env = env.trim();
+            if env.is_empty() {
+                return Err(
+                    "auth.env cannot be empty; omit it for an unauthenticated endpoint".into(),
+                );
+            }
+            if !env.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(format!(
+                    "auth.env '{env}' is not an environment variable name"
+                ));
+            }
+            if self.auth_header.trim().is_empty() {
+                return Err(format!(
+                    "auth.header is empty but auth.env names {env}; the key would be sent nowhere"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The Fal defaults, parameterised by config — the same payloads that used to be
     /// hand-built in `media.rs`, including the two documented model ids.
     pub fn fal_defaults(cfg: &Config) -> Vec<Self> {
@@ -174,9 +364,11 @@ impl ModelBinding {
         if !media.model.trim().is_empty() {
             out.push(Self {
                 capability: "image".into(),
+                provider: "fal".into(),
                 model: media.model.clone(),
                 endpoint: None,
                 transport: TRANSPORT_QUEUE.into(),
+                auth: None,
                 auth_header: default_auth_header(),
                 auth_env: Some("FAL_KEY".into()),
                 auth_scheme: default_auth_scheme(),
@@ -193,9 +385,11 @@ impl ModelBinding {
         if !media.video_model.trim().is_empty() {
             out.push(Self {
                 capability: "video".into(),
+                provider: "fal".into(),
                 model: media.video_model.clone(),
                 endpoint: None,
                 transport: TRANSPORT_QUEUE.into(),
+                auth: None,
                 auth_header: default_auth_header(),
                 auth_env: Some("FAL_KEY".into()),
                 auth_scheme: default_auth_scheme(),
@@ -217,9 +411,11 @@ impl ModelBinding {
         if !media.video_understanding_model.trim().is_empty() {
             out.push(Self {
                 capability: "video_understanding".into(),
+                provider: "fal".into(),
                 model: media.video_understanding_model.clone(),
                 endpoint: None,
                 transport: TRANSPORT_QUEUE.into(),
+                auth: None,
                 auth_header: default_auth_header(),
                 auth_env: Some("FAL_KEY".into()),
                 auth_scheme: default_auth_scheme(),
@@ -238,9 +434,11 @@ impl ModelBinding {
         if !media.stt_model.trim().is_empty() {
             out.push(Self {
                 capability: "stt".into(),
+                provider: "fal".into(),
                 model: media.stt_model.clone(),
                 endpoint: None,
                 transport: TRANSPORT_QUEUE.into(),
+                auth: None,
                 auth_header: default_auth_header(),
                 auth_env: Some("FAL_KEY".into()),
                 auth_scheme: default_auth_scheme(),
@@ -260,9 +458,11 @@ impl ModelBinding {
         if !media.tts_model.trim().is_empty() {
             out.push(Self {
                 capability: "tts".into(),
+                provider: "fal".into(),
                 model: media.tts_model.clone(),
                 endpoint: None,
                 transport: TRANSPORT_QUEUE.into(),
+                auth: None,
                 auth_header: default_auth_header(),
                 auth_env: Some("FAL_KEY".into()),
                 auth_scheme: default_auth_scheme(),
@@ -312,10 +512,12 @@ impl ModelBinding {
         .into_iter()
         .map(|(capability, model, unit, price_micros)| Self {
             capability: capability.into(),
+            provider: "mock".into(),
             model: model.into(),
             endpoint: Some("mock://local".into()),
             transport: TRANSPORT_SYNC.into(),
             // No key: the mock never leaves the process.
+            auth: None,
             auth_header: String::new(),
             auth_env: None,
             auth_scheme: String::new(),
@@ -336,7 +538,16 @@ impl ModelBinding {
         };
         let parsed: Vec<Self> = items
             .iter()
-            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .filter_map(|item| match serde_json::from_value::<Self>(item.clone()) {
+                Ok(binding) => Some(binding.normalise()),
+                Err(err) => {
+                    // Forgiving at boot (`MODEL_BINDINGS.md` §6): a binding this build
+                    // cannot read is reported and skipped, not a reason to refuse to
+                    // start. Saving one is strict — `validate_overrides`.
+                    tracing::warn!(error = %err, "skipping a model binding that does not parse");
+                    None
+                }
+            })
             .collect();
         let mut merged: Vec<Self> = parsed.clone();
         for binding in defaults {
@@ -350,6 +561,62 @@ impl ModelBinding {
         // Stable output for `leftspin doctor` and a future `GET /v1/models`.
         merged.sort_by(|a, b| a.capability.cmp(&b.capability));
         merged
+    }
+
+    /// The table one app sees: the deployment's bindings with the app's `config.models`
+    /// merged over them by capability (`MODEL_BINDINGS.md` §6). This is the only place
+    /// that merge happens — `GET /v1/models`, `POST /v1/models/{capability}` and the
+    /// `model_call` workflow all call it, so "what would run" and "what ran" cannot
+    /// disagree.
+    pub fn for_app(deployment: Vec<Self>, app_cfg: &Value) -> Vec<Self> {
+        Self::load(deployment, app_cfg.pointer("/models"))
+    }
+
+    /// `config.models` as an app posts it. Strict at save: a binding that cannot be
+    /// executed is rejected here rather than discovered on the first user request.
+    pub fn validate_overrides(value: &Value) -> Result<Vec<Self>, String> {
+        let items = match value {
+            Value::Null => return Ok(Vec::new()),
+            Value::Array(items) => items,
+            // `config.models` was already taken: `workflows::route_model` reads
+            // `models.default` as the chat model id, and seeded apps carry it. That object
+            // shape is not a binding table, so it means "no override" — but a *typo* in a
+            // binding is still a mistake worth naming, hence the key check.
+            Value::Object(map) => {
+                if let Some(key) = map.keys().find(|key| !matches!(key.as_str(), "default")) {
+                    return Err(format!(
+                        "config.models is an object with '{key}'; bindings are an array of \
+                         binding objects, and the only object shape this key accepts is the \
+                         legacy {{\"default\": \"<chat model id>\"}}"
+                    ));
+                }
+                if let Some(default) = map.get("default") {
+                    if !default.is_string() {
+                        return Err("config.models.default must be a model id string".into());
+                    }
+                }
+                return Ok(Vec::new());
+            }
+            _ => return Err("config.models must be an array of bindings".into()),
+        };
+        let mut out: Vec<Self> = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let binding: Self = serde_json::from_value::<Self>(item.clone())
+                .map_err(|e| format!("config.models[{index}]: {e}"))?
+                .normalise();
+            binding
+                .validate()
+                .map_err(|e| format!("config.models[{index}]: {e}"))?;
+            if out.iter().any(|b| b.capability == binding.capability) {
+                return Err(format!(
+                    "config.models[{index}]: capability '{}' is declared twice — one binding per \
+                     capability",
+                    binding.capability
+                ));
+            }
+            out.push(binding);
+        }
+        Ok(out)
     }
 }
 
@@ -471,6 +738,202 @@ mod tests {
         assert_eq!(understanding.transport, TRANSPORT_QUEUE);
         assert!(merged.iter().any(|b| b.capability == "video"));
         assert!(merged.iter().any(|b| b.capability == "image"));
+    }
+
+    #[test]
+    fn the_documented_binding_shape_parses_field_for_field() {
+        // Copied from MODEL_BINDINGS.md §2: `provider` and `price_micros_per_unit` are the
+        // names in the contract, and the runtime has to accept them as written.
+        let value = json!({
+            "capability": "video_understanding",
+            "provider": "fal",
+            "model": "fal-ai/video-understanding",
+            "endpoint": "https://queue.fal.run/fal-ai/video-understanding",
+            "transport": "queue",
+            "auth": { "header": "Authorization", "scheme": "Key", "env": "FAL_KEY" },
+            "fields": { "prompt": "prompt", "video_url": "video_url", "detailed": "detailed_analysis" },
+            "result_paths": ["output", "text"],
+            "unit": "second",
+            "price_micros_per_unit": 2000
+        });
+        // `auth` is a nested object in the doc; accept both shapes so a copied row works.
+        let flat = json!({
+            "capability": "video_understanding",
+            "provider": "fal",
+            "model": "fal-ai/video-understanding",
+            "endpoint": "https://queue.fal.run/fal-ai/video-understanding",
+            "transport": "queue",
+            "auth_header": "Authorization",
+            "auth_scheme": "Key",
+            "auth_env": "FAL_KEY",
+            "fields": { "prompt": "prompt", "video_url": "video_url", "detailed": "detailed_analysis" },
+            "result_paths": ["output", "text"],
+            "unit": "second",
+            "price_micros_per_unit": 2000
+        });
+        for candidate in [flat, value] {
+            let binding: ModelBinding = serde_json::from_value::<ModelBinding>(candidate)
+                .unwrap()
+                .normalise();
+            // both spellings end up as the same credential declaration
+            assert_eq!(binding.auth_env.as_deref(), Some("FAL_KEY"));
+            assert_eq!(binding.auth_header, "Authorization");
+            assert_eq!(binding.auth_scheme, "Key");
+            assert_eq!(binding.provider, "fal");
+            assert_eq!(binding.price_micros, 2_000);
+            assert_eq!(binding.unit, "second");
+            assert_eq!(binding.transport, TRANSPORT_QUEUE);
+            binding.validate().unwrap();
+            let body = binding.request_body(&BindingInputs {
+                prompt: Some("what happens?"),
+                video_url: Some("https://rt.example/clip"),
+                ..Default::default()
+            });
+            assert_eq!(body["video_url"], "https://rt.example/clip");
+            assert_eq!(
+                binding.result(&json!({ "output": "a cat" })),
+                Some("a cat".into())
+            );
+        }
+    }
+
+    #[test]
+    fn a_binding_without_its_key_is_unavailable_and_names_only_the_variable() {
+        let mut cfg = crate::config::test_config();
+        cfg.media.api_key = String::new();
+        let mut binding = fal()
+            .into_iter()
+            .find(|b| b.capability == "video_understanding")
+            .unwrap();
+        binding.auth_env = Some("AGENTOS_TEST_KEY_THAT_IS_NOT_SET".into());
+        let reason = binding
+            .unavailable(&cfg)
+            .expect("unavailable without a key");
+        assert!(
+            reason.contains("AGENTOS_TEST_KEY_THAT_IS_NOT_SET"),
+            "{reason}"
+        );
+        // the reason is a name, never a value
+        assert!(!reason.contains("Key "), "{reason}");
+
+        // with the deployment key present the same binding reports available, because that
+        // is the credential the executor would actually send
+        cfg.media.api_key = "some-key".into();
+        assert_eq!(binding.unavailable(&cfg), None);
+
+        // an unauthenticated mock endpoint needs nothing at all
+        let mock = ModelBinding::mock_defaults(&cfg);
+        assert!(mock.iter().all(|b| b.unavailable(&cfg).is_none()));
+    }
+
+    #[test]
+    fn a_transport_or_unit_nobody_implements_is_unavailable_not_a_panic() {
+        let cfg = crate::config::test_config();
+        let mut binding = fal().pop().unwrap();
+        binding.transport = "websocket".into();
+        let reason = binding.unavailable(&cfg).unwrap();
+        assert!(reason.contains("websocket"), "{reason}");
+        binding.transport = TRANSPORT_QUEUE.into();
+        binding.unit = "megapixel".into();
+        let reason = binding.unavailable(&cfg).unwrap();
+        assert!(reason.contains("megapixel"), "{reason}");
+    }
+
+    #[test]
+    fn an_override_that_cannot_be_executed_is_rejected_at_save() {
+        let ok = json!([{
+            "capability": "image",
+            "model": "fal-ai/flux/dev",
+            "transport": "sync",
+            "fields": { "prompt": "prompt", "image_url": "image_url" },
+            "result_paths": ["images.0.url"],
+            "unit": "image",
+            "price_micros_per_unit": 9000
+        }]);
+        ModelBinding::validate_overrides(&ok).unwrap();
+
+        // an unknown capability is not a row this runtime can execute
+        let mut bad = ok.clone();
+        bad[0]["capability"] = json!("hologram");
+        let error = ModelBinding::validate_overrides(&bad).unwrap_err();
+        assert!(error.contains("capability"), "{error}");
+        assert!(error.contains("config.models[0]"), "{error}");
+
+        // a binding that does not say where the answer is cannot be executed
+        let mut bad = ok.clone();
+        bad[0].as_object_mut().unwrap().remove("result_paths");
+        let error = ModelBinding::validate_overrides(&bad).unwrap_err();
+        assert!(error.contains("result_paths"), "{error}");
+
+        // a unit no provider bills in would produce a cost nobody can reconcile
+        let mut bad = ok.clone();
+        bad[0]["unit"] = json!("megapixel");
+        assert!(ModelBinding::validate_overrides(&bad)
+            .unwrap_err()
+            .contains("unit"));
+
+        // one binding per capability, or "which model ran" stops being answerable
+        let bad = json!([ok[0].clone(), ok[0].clone()]);
+        let error = ModelBinding::validate_overrides(&bad).unwrap_err();
+        assert!(error.contains("twice"), "{error}");
+        // the legacy chat-routing object is not a binding table, and stays legal
+        assert_eq!(
+            ModelBinding::validate_overrides(&json!({ "default": "anthropic/claude-3.5-haiku" }))
+                .unwrap()
+                .len(),
+            0
+        );
+        // …but a binding written as an object is a mistake worth naming
+        assert!(
+            ModelBinding::validate_overrides(&json!({ "image": { "model": "x" } }))
+                .unwrap_err()
+                .contains("array")
+        );
+        assert!(ModelBinding::validate_overrides(&json!(true)).is_err());
+        assert_eq!(
+            ModelBinding::validate_overrides(&Value::Null)
+                .unwrap()
+                .len(),
+            0
+        );
+
+        // and a relative endpoint is a config error, not a 404 at runtime
+        let mut bad = ok;
+        bad[0]["endpoint"] = json!("queue.fal.run/x");
+        assert!(ModelBinding::validate_overrides(&bad)
+            .unwrap_err()
+            .contains("absolute"));
+    }
+
+    #[test]
+    fn an_app_override_wins_by_capability_over_the_deployment_table() {
+        let deployment = fal();
+        let app_cfg = json!({ "models": [{
+            "capability": "image",
+            "provider": "mock",
+            "model": "mock-abstract-v2",
+            "endpoint": "mock://local",
+            "transport": "sync",
+            "fields": { "prompt": "prompt" },
+            "result_paths": ["images.0.url"],
+            "unit": "image",
+            "price_micros_per_unit": 7000
+        }] });
+        let merged = ModelBinding::for_app(deployment, &app_cfg);
+        let image = merged.iter().find(|b| b.capability == "image").unwrap();
+        assert_eq!(image.model, "mock-abstract-v2");
+        assert_eq!(image.price_micros, 7_000);
+        assert_eq!(image.provider, "mock");
+        // everything the app did not override is still the deployment's
+        assert!(merged.iter().any(|b| b.capability == "video_understanding"));
+        assert_eq!(
+            ModelBinding::for_app(
+                ModelBinding::fal_defaults(&crate::config::test_config()),
+                &json!({})
+            )
+            .len(),
+            ModelBinding::fal_defaults(&crate::config::test_config()).len()
+        );
     }
 
     #[test]

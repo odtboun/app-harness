@@ -9,6 +9,7 @@ use crate::providers::media::ImageRequest;
 use crate::AppError;
 
 pub mod chat;
+pub mod model_call;
 pub mod studio;
 pub mod subscriptions;
 
@@ -49,6 +50,10 @@ pub async fn dispatch(ctx: &mut RunCtx) -> Result<Value, AppError> {
         "chat" => chat::run(ctx).await,
         "studio_job" => studio::run(ctx).await,
         "subscription_audit" => subscriptions::run(ctx).await,
+        // One capability, one binding, one journaled step (`MODEL_BINDINGS.md` §5). It
+        // exists as a workflow rather than an HTTP shortcut so it inherits the journal,
+        // the lease and exactly-once metering.
+        "model_call" => model_call::run(ctx).await,
         other => Err(AppError::BadRequest(format!("unknown workflow: {other}"))),
     }
 }
@@ -56,9 +61,15 @@ pub async fn dispatch(ctx: &mut RunCtx) -> Result<Value, AppError> {
 // ───────────────────────────── step helpers ────────────────────────────────
 
 pub async fn app_config(io: &StepIo) -> Value {
+    app_config_for(&io.pool, io.tenant.app_id).await
+}
+
+/// The app's config as the API also needs it outside a step (`GET /v1/models` reports the
+/// app's own bindings). One query, one place, so the two views cannot drift.
+pub async fn app_config_for(pool: &sqlx::PgPool, app_id: Uuid) -> Value {
     sqlx::query_scalar::<_, Value>("select config from apps where id = $1")
-        .bind(io.tenant.app_id)
-        .fetch_optional(&io.pool)
+        .bind(app_id)
+        .fetch_optional(pool)
         .await
         .ok()
         .flatten()

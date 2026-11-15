@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::auth::{generate_key, hash_secret, require_app_secret, require_bootstrap_admin};
 use crate::db::{self, Tenant};
+use crate::providers::binding::ModelBinding;
 use crate::state::AppState;
 use crate::AppError;
 
@@ -24,6 +25,7 @@ pub async fn create_app(
     Json(body): Json<CreateApp>,
 ) -> Result<Json<Value>, AppError> {
     require_bootstrap_admin(&state.cfg, &headers)?;
+    validate_config_models(&state, None, &body.config).await?;
     let publishable = generate_key("pk_test_");
     let secret = generate_key("sk_test_");
     let prefix = secret.chars().take(12).collect::<String>();
@@ -127,6 +129,9 @@ pub async fn patch_app(
     Json(body): Json<PatchApp>,
 ) -> Result<Json<Value>, AppError> {
     require_app_secret(&state, id, &headers).await?;
+    if let Some(config) = body.config.as_ref() {
+        validate_config_models(&state, Some(id), config).await?;
+    }
     let touched = body
         .config
         .as_ref()
@@ -164,6 +169,48 @@ pub async fn patch_app(
         .ok();
     }
     get_app(State(state), headers, Path(id)).await
+}
+
+/// Strict at save (`MODEL_BINDINGS.md` §6): a binding that cannot be executed is rejected
+/// with a 400 and a message that says which one and why. Forgiving at boot: a binding whose
+/// key disappears later shows up as `available: false` in `GET /v1/models` instead of
+/// failing every run that mentions it.
+///
+/// Validation looks at the **merged** config, because the update is `config || $2` in
+/// Postgres: a patch that only touches `limits` must not silently bless a `models` array
+/// that was already stored.
+async fn validate_config_models(
+    state: &AppState,
+    app_id: Option<Uuid>,
+    patch: &Value,
+) -> Result<(), AppError> {
+    let merged = match app_id {
+        Some(id) => {
+            let existing: Option<Value> =
+                sqlx::query_scalar("select config from apps where id = $1")
+                    .bind(id)
+                    .fetch_optional(&state.pool)
+                    .await?;
+            merge_config(existing.unwrap_or_else(|| json!({})), patch)
+        }
+        None => patch.clone(),
+    };
+    if let Some(models) = merged.get("models") {
+        // The message already names `config.models[i]` and the field, so it is passed
+        // through as written — "which binding, and why" is the whole value of this check.
+        ModelBinding::validate_overrides(models).map_err(AppError::BadRequest)?;
+    }
+    Ok(())
+}
+
+/// The merge Postgres performs (`config || $2`), so validation sees what would be stored.
+fn merge_config(mut base: Value, patch: &Value) -> Value {
+    if let (Some(base), Some(patch)) = (base.as_object_mut(), patch.as_object()) {
+        for (key, value) in patch {
+            base.insert(key.clone(), value.clone());
+        }
+    }
+    base
 }
 
 pub async fn rotate_keys(
