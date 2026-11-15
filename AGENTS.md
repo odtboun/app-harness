@@ -27,7 +27,7 @@ Rust runtime + Postgres + S3-compatible storage. TypeScript SDK, Swift package, 
 ```bash
 make setup          # once: database, bucket, dependencies
 make dev            # Postgres + MinIO + migrations + demo apps + API :8080 + worker + signal sink
-make e2e            # 39 runtime + 16 workbench + 17 stage-0 checks; must stay green
+make e2e            # 39 runtime + 16 workbench + 49 stage-0 checks; must stay green
 leftspin doctor     # wiring check; --live also calls each model provider once
 ```
 
@@ -58,12 +58,35 @@ Prints `pk_…` (goes in the app) and `sk_…` (stays on the operator's machine;
 ## Migrate an existing backend endpoint
 
 Read `docs/MIGRATION.md`. The shape is: pick the primitive (streaming text / JSON fields / artifacts /
-approval gate / schedules), swap the call, keep the UI. Verify with:
+approval gate / schedules / media), swap the call, keep the UI. Verify with:
 
 ```bash
 leftspin runs --app <id> --secret-key sk_…              # what ran
 leftspin runs tail <run-id> --app <id> --secret-key sk_…
 ```
+
+## Media (image, audio, video)
+
+Normative doc: `docs/HARNESS_RUNTIME_CONTRACT.md` §2.6, which defers field names to
+`leftspin-harness/docs/MEDIA.md`. The rule that makes it safe: **bytes never enter the system prompt**
+(they are unique per request and would kill the prefix cache); media goes in the tail plus a
+provider-native field. Attachments are just artifacts with `run_id = null`, so there is no separate
+table:
+
+```bash
+# upload: base64 in, artifact id out
+curl -sX POST $API/v1/attachments -H "authorization: Bearer $JWT" -H 'content-type: application/json' \
+  -d "{\"data\":\"$(base64 -i receipt.jpg)\",\"mime\":\"image/jpeg\",\"modality\":\"image\",\"name\":\"receipt.jpg\"}"
+
+# a run that uses it (chat also takes voice:true to synthesise the reply)
+curl -sX POST $API/v1/runs -H "authorization: Bearer $JWT" -H 'content-type: application/json' \
+  -d '{"workflow":"chat","input":{"message":"what is wrong with this receipt"},"attachments":["<id>"]}'
+```
+
+`studio_job` takes `input.kind` = `image` (default) or `video`, and `input.reference` = an attachment id
+for img2img / image-to-video. Media costs land in `usage_records` with unit `image` / `second` /
+`minute` / `kchar` — not tokens. Generation runs inside a journaled step, so a resumed run replays the
+artifact instead of paying twice.
 
 ## Deploy
 
@@ -74,7 +97,10 @@ do not bypass it.
 ## Known gaps (do not claim these)
 
 - **Tool calling / agent loops** — a run cannot call the app's own API mid-flight.
-- **Image input (img2img / vision)** — `studio_job` takes a text prompt; reference photos have no path.
+- **Video input to a model** — video attachments are stored, referenced and billed, but no text
+  provider accepts video: without app config `media.frame_extractor` the run is rejected at creation
+  (`media_unsupported`). No ffmpeg is bundled, on either side.
+- **Duplex / streaming audio** — audio in (transcribe) and out (TTS) work; a live voice call does not.
 - **Push to a native app** — delivery is Expo Push today; native apps read the inbox.
 - **Custom multi-step pipelines** — three workflows exist: `chat`, `studio_job`, `subscription_audit`.
 - **Semantic caching** — only exact (hash) caching.

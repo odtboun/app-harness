@@ -83,6 +83,20 @@ async function runDetail(runId, app) {
   return out.body;
 }
 
+// Media checks spend real media money against the app's credit cap (a 4-second clip at
+// the mock's production-like price is 160,000 µ$), so a persistent dev database runs out
+// after ~25 suite runs and every later run gets 402 quota_exceeded. Give the two apps
+// used here headroom up front, so `make e2e` stays re-runnable; the quota behaviour itself
+// is forced deterministically in acceptance.mjs.
+for (const app of [luma, nova]) {
+  const row = await http("GET", `/v1/admin/apps/${app.id}`, { admin: app.secret_key });
+  const cfg = row.body.config ?? row.body.app?.config ?? {};
+  await http("PATCH", `/v1/admin/apps/${app.id}`, {
+    admin: app.secret_key,
+    body: { config: { ...cfg, limits: { ...(cfg.limits ?? {}), monthly_credits_micros: 500_000_000 } } },
+  });
+}
+
 // ── 1. config versioning ────────────────────────────────────────────────────
 const before = await http("GET", `/v1/admin/apps/${nova.id}`, { admin: nova.secret_key });
 const v0 = before.body.config_version ?? before.body.app?.config_version;
