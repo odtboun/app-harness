@@ -6,6 +6,15 @@ call that reaches the runtime, and deleting the server that used to answer it.
 There is nothing app-specific in the CLI or the runtime: the same four primitives serve every app.
 Pick the row that matches your feature, and the migration is the same shape.
 
+> **No backend at all yet?** Then there is nothing to migrate — start with the runtime, which *is* the
+> backend: one container, `POST /v1/session` + `POST /v1/runs` + SSE, and the Swift SDK in
+> `packages/sdk-swift`. Add the models you need with `GET/POST /v1/models/{capability}`
+> (`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6). The one thing it cannot do yet is let the model call your
+> app's API mid-run: that is the App Harness (`app-harness`, MIT) running inside a Node service you
+> write. §0 of `leftspin-harness/docs/DEPLOY.md` has the side-by-side, and
+> `leftspin-harness/examples/server/` is that service in ~90 lines. Both share the same `leftspin/`
+> context directory, so moving from one to the other is a deployment change, not a rewrite.
+
 | Your feature | Primitive | Example |
 |---|---|---|
 | Anything that answers text, streaming | `workflow: "chat"` + `config.system_prompt` | translation, tutor, companion, summariser |
