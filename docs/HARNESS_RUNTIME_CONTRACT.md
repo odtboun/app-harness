@@ -169,6 +169,14 @@ the same table:
 `cache_read_tokens` is not optional. It is the number the entire caching claim rests on, and today it does
 not exist anywhere in `crates/agentos/src` (§5.3).
 
+**The provider's own receipt is a second number, and it is not `cost_usd`.** `cost_usd` here is the
+estimate from a price table; `provider_cost_usd` is what the provider says it will bill (OpenRouter
+returns `usage.cost`; Anthropic and OpenAI do not return a receipt at all). The harness surfaces both
+(`metrics.costUsd`, `metrics.providerCostUsd`) and keeps "absent" distinct from zero, because on a router
+the two numbers diverge the moment it picks a different vendor. The runtime reports the estimate today;
+adding the receipt is a column on `usage_records` and a field here, not a semantic change — record it as
+a follow-up rather than silently pretending the estimate is the bill.
+
 ### 2.5 Tools: declaration carries the mode, the engine journals the intent
 
 The declaration lives with the app context (`tools/<name>.yaml`), so what the model sees and what the
@@ -267,6 +275,23 @@ journal. The seam for L3 should still exist as a stub — one tool named `comput
 — because the credential-handle shape cannot be retrofitted.
 
 ---
+
+### 3.1 What the harness now does that the runtime deliberately does not
+
+The harness gained four behaviours from its first real integration (an iOS app on
+`translateai/backend-harness`, `HARNESS_FEEDBACK.md`). Two are conformance surface and two are
+harness-only, and the difference matters when reading a bug report from either side:
+
+| Behaviour | Harness | Runtime | Why |
+|---|---|---|---|
+| The run's user on every tool context (`ctx.user`) | yes | yes, by construction — a run belongs to a user | in-process libraries need it in the context; a hosted runtime gets it from the row |
+| The provider's receipt beside the estimate | yes (`providerCostUsd`) | not yet (estimate only) | a column on `usage_records`, listed above |
+| `contract` — state a JSON Schema in the tail, validate, one repair, then fail closed | yes (`contract_invalid`) | **no** | it is a prompt-shaping decision inside the loop; the runtime packs and meters, and a workflow that wants structure asks for it in its own step |
+| Orphan-intent resolution on resume (an intent with no step record is reconciled before the model is asked anything) | yes | **verify** — the engine leases and fences steps, so the shape differs; the property to check is the same: a run must never report success while an effect of unknown outcome sits in its journal | different journals, same invariant |
+
+Everything in §2.2 and §2.4 — the packing order, the three hashes, the counters — stays conformance
+surface, and §6 is where that is pinned. A behaviour that only exists on one side is named here rather
+than discovered by an integrator.
 
 ## 4. The levels
 
