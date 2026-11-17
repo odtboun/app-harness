@@ -185,9 +185,16 @@ pub struct MediaResult {
 pub struct Invocation {
     /// The caller's text: a question for understanding, a prompt for generation.
     pub prompt: Option<String>,
+    /// The first attachment of each modality. A single-input binding reads these, and so
+    /// does the cost estimate, so a call with one image and a call with five images bill the
+    /// same way. `attachments` carries the full ordered list.
     pub video: Option<Attachment>,
     pub image: Option<Attachment>,
     pub audio: Option<Attachment>,
+    /// Every attachment the call supplies, in the caller's order. An array-shaped binding
+    /// field receives all of them (`{"image_urls": [u1, u2]}`); a scalar field receives only
+    /// the first, which is what the contract says it does.
+    pub attachments: Vec<Attachment>,
     /// Requested output length for a generation call (seconds).
     pub duration_sec: Option<u32>,
     pub aspect: Option<String>,
@@ -196,6 +203,36 @@ pub struct Invocation {
     /// A synthesis voice. Not part of the fixed field vocabulary (§2), so it rides beside
     /// `fields.extras` the way Fal's own payloads do.
     pub voice: Option<String>,
+}
+
+impl Invocation {
+    /// The media this call supplies, in order: the multi-attachment list when the caller set
+    /// one, otherwise the single slots appended in modality order.
+    pub fn media(&self) -> Vec<&Attachment> {
+        if self.attachments.is_empty() {
+            [
+                self.video.as_ref(),
+                self.image.as_ref(),
+                self.audio.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        } else {
+            self.attachments.iter().collect()
+        }
+    }
+
+    /// Every value of one modality, in the caller's order — what an array field is built
+    /// from. Empty values are dropped so a binding never posts `[null]`.
+    pub fn urls(&self, modality: &str) -> Vec<String> {
+        self.media()
+            .into_iter()
+            .filter(|attachment| attachment.modality == modality)
+            .filter_map(|attachment| attachment.url.clone())
+            .filter(|url| !url.trim().is_empty())
+            .collect()
+    }
 }
 
 /// One answer from one binding: text for understanding/transcription, bytes for
@@ -241,7 +278,10 @@ pub fn billed_quantity(unit: &str, invocation: &Invocation) -> f64 {
             .as_deref()
             .map(|prompt| prompt.chars().count() as f64 / 1000.0)
             .unwrap_or(0.0),
-        // `image`, and anything a provider sells per request.
+        // One job, one price: a model that bills per generation has no length to multiply
+        // by, so the quantity is exactly 1 and the price is the whole cost.
+        "job" => 1.0,
+        // `image`, and anything else a provider sells per request.
         _ => 1.0,
     }
 }
@@ -616,13 +656,11 @@ impl Media for Fal {
         // §3: a capability that receives a modality it cannot pass to the model is
         // `media_invalid` **before** any HTTP call — and so is a media input with no
         // reachable url, because Fal takes urls and never bytes.
-        for (attachment, field) in [
-            (request.video.as_ref(), binding.fields.video_url.as_ref()),
-            (request.image.as_ref(), binding.fields.image_url.as_ref()),
-            (request.audio.as_ref(), binding.fields.audio_url.as_ref()),
-        ] {
-            let Some(attachment) = attachment else {
-                continue;
+        for attachment in request.media() {
+            let field = match attachment.modality.as_str() {
+                "video" => binding.fields.video_url.as_ref(),
+                "audio" => binding.fields.audio_url.as_ref(),
+                _ => binding.fields.image_url.as_ref(),
             };
             if field.is_none() {
                 return Err(MediaError::Invalid(format!(
@@ -633,11 +671,19 @@ impl Media for Fal {
             }
             Self::reference_url(attachment, &binding.capability)?;
         }
+        // One semantic input, every attachment of that modality: an array-shaped field gets
+        // the whole ordered list, a scalar field gets the first (§2.6).
+        let video_urls = request.urls("video");
+        let image_urls = request.urls("image");
+        let audio_urls = request.urls("audio");
         let mut body = binding.request_body(&BindingInputs {
             prompt: request.prompt.as_deref(),
             video_url: request.video.as_ref().and_then(|a| a.url.as_deref()),
             image_url: request.image.as_ref().and_then(|a| a.url.as_deref()),
             audio_url: request.audio.as_ref().and_then(|a| a.url.as_deref()),
+            video_urls: &video_urls,
+            image_urls: &image_urls,
+            audio_urls: &audio_urls,
             duration_sec: request.duration_sec,
             aspect: request.aspect.as_deref(),
             detailed: request.detailed,
@@ -1640,5 +1686,195 @@ mod tests {
         let message = to_app_error(err).to_string();
         assert!(message.contains("nsfw"), "{message}");
         assert!(!message.contains("poll_max_wait_ms"), "{message}");
+    }
+
+    // ── one input, many attachments ────────────────────────────────────────
+
+    /// A `sync` Fal endpoint that records the request body and then serves the generated
+    /// file, so the test sees the exact JSON a vendor would receive.
+    fn spawn_capture_server() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = listener.local_addr().expect("addr");
+        let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener");
+        let bodies: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let captured = bodies.clone();
+        tokio::spawn(async move {
+            for request in 0..2 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut body = Vec::new();
+                loop {
+                    let read = stream.read(&mut chunk).await.unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..read]);
+                    let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= head_end + 4 + length {
+                        body = buf[head_end + 4..head_end + 4 + length].to_vec();
+                        break;
+                    }
+                }
+                let (content_type, payload) = if request == 0 {
+                    captured
+                        .lock()
+                        .expect("capture")
+                        .push(String::from_utf8_lossy(&body).to_string());
+                    (
+                        "application/json",
+                        format!(r#"{{"images":[{{"url":"http://{addr}/out.png"}}]}}"#),
+                    )
+                } else {
+                    ("image/png", "png!".to_string())
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.flush().await;
+            }
+        });
+        (format!("http://{addr}"), bodies)
+    }
+
+    fn image_attachment(url: &str) -> Attachment {
+        let mut attachment = Attachment::new(Uuid::new_v4(), "image", "image/png");
+        attachment.url = Some(url.to_string());
+        attachment
+    }
+
+    fn sync_binding(base: &str, fields: serde_json::Value) -> ModelBinding {
+        serde_json::from_value(json!({
+            "capability": "image",
+            "provider": "fal",
+            "model": "fal-ai/flux-pro/kontext/multi",
+            "endpoint": format!("{base}/image"),
+            "transport": "sync",
+            "auth_header": "",
+            "auth_scheme": "",
+            "fields": fields,
+            "result_paths": ["images.0.url"],
+            "unit": "job",
+            "price_micros_per_unit": 40000
+        }))
+        .expect("binding")
+    }
+
+    /// Veramo's image-edit case: one semantic input (`image_url`), a list in the vendor's
+    /// body (`image_urls`), and every attachment in the order the caller gave them.
+    #[tokio::test]
+    async fn an_array_field_sends_every_attachment_in_order() {
+        let (base, captured) = spawn_capture_server();
+        let binding = sync_binding(
+            &base,
+            json!({ "prompt": "prompt", "image_url": { "name": "image_urls", "array": true } }),
+        );
+        let cfg = crate::config::test_config();
+        let fal = Fal::with_bindings(cfg, vec![binding.clone()]);
+        let attachments = vec![
+            image_attachment("https://rt.example/1.png"),
+            image_attachment("https://rt.example/2.png"),
+        ];
+        let outcome = fal
+            .invoke(
+                &binding,
+                Invocation {
+                    prompt: Some("combine these".into()),
+                    image: Some(attachments[0].clone()),
+                    attachments,
+                    ..Default::default()
+                },
+                silent_sink(),
+            )
+            .await
+            .expect("the fake vendor answers");
+        assert_eq!(outcome.bytes.as_deref(), Some(&b"png!"[..]));
+
+        let sent: Value =
+            serde_json::from_str(&captured.lock().expect("capture")[0]).expect("json");
+        assert_eq!(
+            sent["image_urls"],
+            json!(["https://rt.example/1.png", "https://rt.example/2.png"])
+        );
+        assert!(sent.get("image_url").is_none());
+        assert_eq!(sent["prompt"], "combine these");
+    }
+
+    /// The same call against a scalar binding: one value, the first — so an old binding
+    /// keeps working when a caller happens to send several attachments.
+    #[tokio::test]
+    async fn a_scalar_field_sends_only_the_first_attachment() {
+        let (base, captured) = spawn_capture_server();
+        let binding = sync_binding(
+            &base,
+            json!({ "prompt": "prompt", "image_url": "image_url" }),
+        );
+        let cfg = crate::config::test_config();
+        let fal = Fal::with_bindings(cfg, vec![binding.clone()]);
+        let attachments = vec![
+            image_attachment("https://rt.example/1.png"),
+            image_attachment("https://rt.example/2.png"),
+        ];
+        fal.invoke(
+            &binding,
+            Invocation {
+                prompt: Some("restyle this".into()),
+                image: Some(attachments[0].clone()),
+                attachments,
+                ..Default::default()
+            },
+            silent_sink(),
+        )
+        .await
+        .expect("the fake vendor answers");
+
+        let sent: Value =
+            serde_json::from_str(&captured.lock().expect("capture")[0]).expect("json");
+        assert_eq!(sent["image_url"], "https://rt.example/1.png");
+        assert!(sent.get("image_urls").is_none());
+    }
+
+    /// `job` is a flat price: one generation, one unit, the binding's price — no length or
+    /// character count to multiply by.
+    #[tokio::test]
+    async fn a_job_unit_bills_exactly_one_of_the_binding_price() {
+        let mut binding = ModelBinding::mock_defaults(&crate::config::test_config())
+            .into_iter()
+            .find(|b| b.capability == "image")
+            .expect("mock image binding");
+        binding.unit = "job".into();
+        binding.price_micros = 250_000;
+        let outcome = mock()
+            .invoke(
+                &binding,
+                Invocation {
+                    prompt: Some("a still".into()),
+                    // A duration must not multiply a per-job price.
+                    duration_sec: Some(8),
+                    ..Default::default()
+                },
+                silent_sink(),
+            )
+            .await
+            .expect("the mock answers");
+        assert_eq!(outcome.unit, "job");
+        assert_eq!(outcome.quantity, 1.0);
+        assert_eq!(outcome.cost_micros, 250_000);
+        assert_eq!(billed_quantity("job", &Invocation::default()), 1.0);
     }
 }

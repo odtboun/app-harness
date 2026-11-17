@@ -44,8 +44,67 @@ fn default_auth_scheme() -> String {
 /// API that fails at the provider.
 pub const CAPABILITIES: [&str; 5] = ["image", "video", "video_understanding", "stt", "tts"];
 
-/// The units a provider bills in (`MODEL_BINDINGS.md` §2, MEDIA.md §8).
-pub const UNITS: [&str; 4] = ["image", "second", "minute", "kchar"];
+/// The units a provider bills in (`MODEL_BINDINGS.md` §2, MEDIA.md §8). `job` is the
+/// per-run unit: a vendor that charges for one generation regardless of length bills
+/// `quantity = 1`, which is what a video or audio model with a flat price needs.
+pub const UNITS: [&str; 5] = ["image", "second", "minute", "kchar", "job"];
+
+/// One entry in a binding's `fields` map: which request-body field receives a semantic
+/// input, and whether that field is a list.
+///
+/// Two spellings are accepted, because both are in circulation and neither can be
+/// removed without breaking configurations that already run:
+///
+/// ```jsonc
+/// "fields": { "image_url": "image_url" }                            // the string form
+/// "fields": { "image_url": {"name": "image_urls", "array": true} }  // the array form
+/// ```
+///
+/// The array form exists because an image-edit model takes several references in one
+/// field (`{"image_urls": [url1, url2]}`), which is a different shape from "one input,
+/// one string" — not a second binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Field {
+    Name(String),
+    Spec(FieldSpec),
+}
+
+/// The object form of a field: the request-body key, and whether it takes a list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldSpec {
+    /// The request-body key. Usually — but not always — the same as the semantic input.
+    pub name: String,
+    /// Send every attachment of this input, in order, as a JSON array. `false` is the
+    /// documented default: one value, the first.
+    #[serde(default)]
+    pub array: bool,
+}
+
+impl Field {
+    pub fn name(&self) -> &str {
+        match self {
+            Field::Name(name) => name,
+            Field::Spec(spec) => &spec.name,
+        }
+    }
+
+    pub fn is_array(&self) -> bool {
+        matches!(self, Field::Spec(spec) if spec.array)
+    }
+}
+
+impl From<&str> for Field {
+    fn from(name: &str) -> Self {
+        Field::Name(name.to_string())
+    }
+}
+
+impl From<String> for Field {
+    fn from(name: String) -> Self {
+        Field::Name(name)
+    }
+}
 
 /// Which request-body field receives which input. A `None` means the model takes no such
 /// input, and the field is omitted — never sent as an empty string, which a provider would
@@ -53,36 +112,89 @@ pub const UNITS: [&str; 4] = ["image", "second", "minute", "kchar"];
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FieldMap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<String>,
+    pub prompt: Option<Field>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub video_url: Option<String>,
+    pub video_url: Option<Field>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_url: Option<String>,
+    pub image_url: Option<Field>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub audio_url: Option<String>,
+    pub audio_url: Option<Field>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration: Option<String>,
+    pub duration: Option<Field>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aspect: Option<String>,
+    pub aspect: Option<Field>,
     /// video understanding's `detailed_analysis` toggle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detailed: Option<String>,
+    pub detailed: Option<Field>,
     /// Literal fields every request carries (e.g. `{"task": "transcribe"}`, or a model
     /// that insists on `"enable_safety_checker": true`).
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extras: Map<String, Value>,
 }
 
+impl FieldMap {
+    /// Every declared field, for validation.
+    fn declared(&self) -> impl Iterator<Item = &Field> {
+        [
+            self.prompt.as_ref(),
+            self.video_url.as_ref(),
+            self.image_url.as_ref(),
+            self.audio_url.as_ref(),
+            self.duration.as_ref(),
+            self.aspect.as_ref(),
+            self.detailed.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 /// What one request wants to put into the binding's fields.
 #[derive(Debug, Clone, Default)]
 pub struct BindingInputs<'a> {
     pub prompt: Option<&'a str>,
+    /// The first value of each modality: what a scalar field gets, and what every call site
+    /// that has one input passes.
     pub video_url: Option<&'a str>,
     pub image_url: Option<&'a str>,
     pub audio_url: Option<&'a str>,
+    /// Every value of each modality, in the caller's order. An array-shaped field sends
+    /// these; a scalar field sends `video_url` / `image_url` / `audio_url` (which is the
+    /// first of these) and drops the rest, which is what the contract says it does.
+    pub video_urls: &'a [String],
+    pub image_urls: &'a [String],
+    pub audio_urls: &'a [String],
     pub duration_sec: Option<u32>,
     pub aspect: Option<&'a str>,
     pub detailed: Option<bool>,
+}
+
+/// Put one input into the body, in the shape its field declares.
+fn put_input(
+    body: &mut Map<String, Value>,
+    field: Option<&Field>,
+    first: Option<&str>,
+    all: &[String],
+) {
+    let Some(field) = field else { return };
+    if field.is_array() {
+        let mut values: Vec<&str> = all
+            .iter()
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+            .collect();
+        if values.is_empty() {
+            if let Some(first) = first {
+                values.push(first);
+            }
+        }
+        if values.is_empty() {
+            return;
+        }
+        body.insert(field.name().to_string(), json!(values));
+    } else if let Some(value) = first.or_else(|| all.first().map(String::as_str)) {
+        body.insert(field.name().to_string(), json!(value));
+    }
 }
 
 /// The documented `auth` object (`MODEL_BINDINGS.md` §2): `{header, scheme, env}`. Accepted
@@ -176,28 +288,39 @@ impl ModelBinding {
         self.transport != TRANSPORT_SYNC
     }
 
-    /// The request body, built from the field map. Keys with no input are omitted.
+    /// The request body, built from the field map. Keys with no input are omitted, and an
+    /// array-shaped field receives every value of its input in order.
     pub fn request_body(&self, inputs: &BindingInputs<'_>) -> Value {
         let mut body = Map::new();
-        if let (Some(field), Some(prompt)) = (self.fields.prompt.as_deref(), inputs.prompt) {
-            body.insert(field.to_string(), json!(prompt));
+        if let (Some(field), Some(prompt)) = (self.fields.prompt.as_ref(), inputs.prompt) {
+            body.insert(field.name().to_string(), json!(prompt));
         }
-        for (field, value) in [
-            (self.fields.video_url.as_deref(), inputs.video_url),
-            (self.fields.image_url.as_deref(), inputs.image_url),
-            (self.fields.audio_url.as_deref(), inputs.audio_url),
-            (self.fields.aspect.as_deref(), inputs.aspect),
-        ] {
-            if let (Some(field), Some(value)) = (field, value) {
-                body.insert(field.to_string(), json!(value));
-            }
+        put_input(
+            &mut body,
+            self.fields.video_url.as_ref(),
+            inputs.video_url,
+            inputs.video_urls,
+        );
+        put_input(
+            &mut body,
+            self.fields.image_url.as_ref(),
+            inputs.image_url,
+            inputs.image_urls,
+        );
+        put_input(
+            &mut body,
+            self.fields.audio_url.as_ref(),
+            inputs.audio_url,
+            inputs.audio_urls,
+        );
+        if let (Some(field), Some(aspect)) = (self.fields.aspect.as_ref(), inputs.aspect) {
+            body.insert(field.name().to_string(), json!(aspect));
         }
-        if let (Some(field), Some(seconds)) = (self.fields.duration.as_deref(), inputs.duration_sec)
-        {
-            body.insert(field.to_string(), json!(seconds));
+        if let (Some(field), Some(seconds)) = (self.fields.duration.as_ref(), inputs.duration_sec) {
+            body.insert(field.name().to_string(), json!(seconds));
         }
-        if let (Some(field), Some(detailed)) = (self.fields.detailed.as_deref(), inputs.detailed) {
-            body.insert(field.to_string(), json!(detailed));
+        if let (Some(field), Some(detailed)) = (self.fields.detailed.as_ref(), inputs.detailed) {
+            body.insert(field.name().to_string(), json!(detailed));
         }
         for (key, value) in &self.fields.extras {
             body.insert(key.clone(), value.clone());
@@ -315,6 +438,17 @@ impl ModelBinding {
         }
         if self.price_micros < 0 {
             return Err("price_micros_per_unit must be >= 0".into());
+        }
+        // A field that names nothing would silently drop its input, and an array field with
+        // an empty name would post to a key the provider never reads.
+        for field in self.fields.declared() {
+            if field.name().trim().is_empty() {
+                return Err(
+                    "fields.*.name cannot be empty; it is the request-body key the input is \
+                     sent under"
+                        .into(),
+                );
+            }
         }
         if self.result_paths.is_empty() {
             return Err(
@@ -944,5 +1078,141 @@ mod tests {
         assert!(!bindings
             .iter()
             .any(|b| b.capability == "video_understanding"));
+    }
+
+    #[test]
+    fn an_array_field_sends_every_value_in_order() {
+        // The form an image-edit model needs: one semantic input, a list in the body.
+        let binding: ModelBinding = serde_json::from_value(json!({
+            "capability": "image",
+            "provider": "fal",
+            "model": "fal-ai/flux-pro/kontext/multi",
+            "fields": { "prompt": "prompt", "image_url": { "name": "image_urls", "array": true } },
+            "result_paths": ["images.0.url"],
+            "unit": "job",
+            "price_micros_per_unit": 40000
+        }))
+        .unwrap();
+        binding.validate().unwrap();
+
+        let urls: Vec<String> = vec![
+            "https://rt.example/a.png".to_string(),
+            "https://rt.example/b.png".to_string(),
+        ];
+        let body = binding.request_body(&BindingInputs {
+            prompt: Some("combine these two"),
+            image_url: Some("https://rt.example/a.png"),
+            image_urls: &urls,
+            ..Default::default()
+        });
+        assert_eq!(
+            body["image_urls"],
+            json!(["https://rt.example/a.png", "https://rt.example/b.png"])
+        );
+        // the semantic name is not also sent as a scalar
+        assert!(body.get("image_url").is_none());
+
+        // one attachment still arrives as a one-element array — the field *is* a list
+        let one: Vec<String> = vec!["https://rt.example/a.png".to_string()];
+        let body = binding.request_body(&BindingInputs {
+            prompt: Some("restyle"),
+            image_urls: &one,
+            ..Default::default()
+        });
+        assert_eq!(body["image_urls"], json!(["https://rt.example/a.png"]));
+
+        // no input at all omits the field: never an empty array
+        let body = binding.request_body(&BindingInputs {
+            prompt: Some("a harbour"),
+            ..Default::default()
+        });
+        assert!(body.get("image_urls").is_none());
+    }
+
+    #[test]
+    fn a_scalar_field_takes_the_first_of_many_and_ignores_the_rest() {
+        let bindings = fal();
+        let binding = bindings.iter().find(|b| b.capability == "image").unwrap();
+        let urls: Vec<String> = vec![
+            "https://rt.example/a.png".to_string(),
+            "https://rt.example/b.png".to_string(),
+        ];
+        let body = binding.request_body(&BindingInputs {
+            prompt: Some("restyle"),
+            image_url: Some("https://rt.example/a.png"),
+            image_urls: &urls,
+            ..Default::default()
+        });
+        assert_eq!(body["image_url"], "https://rt.example/a.png");
+        assert!(body.get("image_urls").is_none());
+    }
+
+    #[test]
+    fn the_seeded_string_form_parses_to_a_name_and_serialises_back_as_one() {
+        // Existing bindings (and every `MEDIA_BINDINGS` in the wild) use the flat string.
+        // They have to keep parsing, and have to keep *reporting* that way, or a config echo
+        // would change shape under an operator.
+        let value = json!({
+            "capability": "video",
+            "model": "fal-ai/kling-video/v1.6/pro/text-to-video",
+            "fields": { "prompt": "prompt", "video_url": "video_url", "image_url": "image_url" },
+            "result_paths": ["video.url"],
+            "unit": "second",
+            "price_micros_per_unit": 40000
+        });
+        let binding: ModelBinding = serde_json::from_value(value).unwrap();
+        assert_eq!(binding.fields.prompt, Some(Field::Name("prompt".into())));
+        assert!(!binding.fields.video_url.as_ref().unwrap().is_array());
+        let round_trip = serde_json::to_value(&binding).unwrap();
+        assert_eq!(round_trip["fields"]["video_url"], json!("video_url"));
+        assert_eq!(round_trip["fields"]["image_url"], json!("image_url"));
+        // …and the object form round-trips as an object
+        let object: ModelBinding = serde_json::from_value(json!({
+            "capability": "image",
+            "model": "fal-ai/flux-pro/kontext/multi",
+            "fields": { "image_url": { "name": "image_urls", "array": true } },
+            "result_paths": ["images.0.url"],
+            "unit": "image",
+            "price_micros": 40000
+        }))
+        .unwrap();
+        assert!(object.fields.image_url.as_ref().unwrap().is_array());
+        assert_eq!(
+            serde_json::to_value(&object).unwrap()["fields"]["image_url"],
+            json!({ "name": "image_urls", "array": true })
+        );
+        // `{"name": "x"}` alone is a scalar, which is the documented default
+        let scalar: Field = serde_json::from_value(json!({ "name": "image_url" })).unwrap();
+        assert!(!scalar.is_array());
+    }
+
+    #[test]
+    fn job_is_a_unit_a_provider_bills_in() {
+        // A flat-price video/audio model: one generation, one price.
+        let mut binding = fal().pop().unwrap();
+        binding.unit = "job".into();
+        binding.validate().unwrap();
+        assert_eq!(
+            binding.unavailable(&{
+                let mut cfg = crate::config::test_config();
+                cfg.media.api_key = "k".into();
+                cfg
+            }),
+            None
+        );
+        // and an unknown unit is still refused at save
+        binding.unit = "generation".into();
+        assert!(binding.validate().unwrap_err().contains("generation"));
+    }
+
+    #[test]
+    fn a_field_that_names_nothing_is_rejected_at_save() {
+        let mut binding = fal().pop().unwrap();
+        binding.fields.image_url = Some(Field::Spec(FieldSpec {
+            name: "  ".into(),
+            array: true,
+        }));
+        let error = binding.validate().unwrap_err();
+        assert!(error.contains("fields"), "{error}");
     }
 }
