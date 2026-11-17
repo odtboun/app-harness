@@ -66,6 +66,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
                 &ctx.pool,
                 &ctx.tenant,
                 &ctx.cfg,
+                ctx.blobs.as_ref(),
                 &[id],
                 &["attachment", "image", "video"],
             )

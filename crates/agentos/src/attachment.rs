@@ -28,6 +28,11 @@ pub const MAX_ATTACHMENTS_PER_RUN: usize = 8;
 pub const MAX_ATTACHMENT_BYTES: i64 = 20 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES_PER_RUN: i64 = 64 * 1024 * 1024;
 
+/// How long the URL a vendor receives stays valid. Long enough for a queue job that spends
+/// minutes waiting (a presigned URL that expires mid-job is a 403 from the provider's
+/// fetcher, not a runtime error), short enough that a leaked URL is not a permanent one.
+pub const VENDOR_URL_TTL_SECONDS: u64 = 60 * 60 * 6;
+
 pub const IMAGE_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
 pub const AUDIO_MIMES: &[&str] = &["audio/wav", "audio/mpeg", "audio/mp4", "audio/ogg"];
 pub const VIDEO_MIMES: &[&str] = &["video/mp4", "video/webm"];
@@ -231,6 +236,7 @@ pub async fn resolve(
     pool: &PgPool,
     tenant: &Tenant,
     cfg: &Config,
+    blobs: &dyn crate::blobs::BlobStore,
     ids: &[Uuid],
     allowed_kinds: &[&str],
 ) -> Result<Vec<Attachment>, AppError> {
@@ -247,10 +253,10 @@ pub async fn resolve(
         .require_user_id()
         .map_err(|_| AppError::Forbidden("attachments require a user session".into()))?;
 
-    let rows: Vec<(Uuid, String, String, i64, Value)> = {
+    let rows: Vec<(Uuid, String, String, i64, Value, String)> = {
         let mut tx = db::begin(pool, tenant).await?;
         let rows = sqlx::query_as(
-            "select id, kind, content_type, size, meta from artifacts
+            "select id, kind, content_type, size, meta, storage_key from artifacts
               where app_id = $1 and user_id = $2 and id = any($3)",
         )
         .bind(tenant.app_id)
@@ -264,7 +270,9 @@ pub async fn resolve(
 
     let mut out: Vec<Attachment> = Vec::with_capacity(ids.len());
     for id in ids {
-        let Some((_, kind, content_type, size, meta)) = rows.iter().find(|r| r.0 == *id) else {
+        let Some((_, kind, content_type, size, meta, _storage_key)) =
+            rows.iter().find(|r| r.0 == *id)
+        else {
             return Err(AppError::NotFound(format!("attachment not found: {id}")));
         };
         if !allowed_kinds.contains(&kind.as_str()) {
@@ -292,11 +300,95 @@ pub async fn resolve(
             .and_then(|v| v.as_u64())
             .map(|v| v as u32);
         attachment.duration_ms = meta.get("duration_ms").and_then(|v| v.as_i64());
-        attachment.url = Some(crate::workflows::artifact_url(cfg, tenant.app_id, *id));
         out.push(attachment);
     }
+    // The url a vendor will fetch is minted last, from the storage keys the same scoped read
+    // already produced.
+    let keys: Vec<(Uuid, String)> = rows
+        .iter()
+        .map(|(id, _, _, _, _, key)| (*id, key.clone()))
+        .collect();
+    mint_urls(cfg, tenant.app_id, blobs, &keys, &mut out).await;
     check_run_limits(&out)?;
     Ok(out)
+}
+
+/// One place that decides what URL a third party gets for an attachment: a presigned GET on
+/// the deployment's own bucket when the backend can produce one, the runtime's signed
+/// artifact URL otherwise. Never a failure — a run with an unreachable URL is a provider
+/// error with a message, which is better than a run that cannot start.
+async fn mint_urls(
+    cfg: &Config,
+    app_id: Uuid,
+    blobs: &dyn crate::blobs::BlobStore,
+    keys: &[(Uuid, String)],
+    attachments: &mut [Attachment],
+) {
+    for attachment in attachments.iter_mut() {
+        let runtime_url = crate::workflows::artifact_url(cfg, app_id, attachment.id);
+        let key = keys
+            .iter()
+            .find(|(id, _)| *id == attachment.id)
+            .map(|(_, key)| key.as_str());
+        // The vendor takes a url and never bytes, and a phone's upload has no public url of
+        // its own. A presigned GET on the deployment's own bucket is the smallest honest seam:
+        // read-only, expiring, and revocable by rotating the key — no copy at the vendor, no
+        // second upload API.
+        let url = match key {
+            Some(key) => match blobs
+                .presigned_get(key, std::time::Duration::from_secs(VENDOR_URL_TTL_SECONDS))
+                .await
+            {
+                Ok(Some(presigned)) => presigned,
+                Ok(None) => runtime_url,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        artifact = %attachment.id,
+                        "presign failed; handing the vendor the artifact url instead"
+                    );
+                    runtime_url
+                }
+            },
+            None => runtime_url,
+        };
+        attachment.url = Some(url);
+    }
+}
+
+/// Mint the URLs for attachments a run already carries by id — the journal keeps ids and
+/// metadata only, because a signed URL would expire between attempts, so a resumed run gets a
+/// fresh one here instead of replaying a dead link.
+pub async fn vendor_urls(
+    pool: &PgPool,
+    tenant: &Tenant,
+    cfg: &Config,
+    blobs: &dyn crate::blobs::BlobStore,
+    attachments: &mut [Attachment],
+) -> Result<(), AppError> {
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    let user_id = tenant
+        .require_user_id()
+        .map_err(|_| AppError::Forbidden("attachments require a user session".into()))?;
+    let ids: Vec<Uuid> = attachments.iter().map(|a| a.id).collect();
+    let keys: Vec<(Uuid, String)> = {
+        let mut tx = db::begin(pool, tenant).await?;
+        let rows = sqlx::query_as(
+            "select id, storage_key from artifacts
+              where app_id = $1 and user_id = $2 and id = any($3)",
+        )
+        .bind(tenant.app_id)
+        .bind(user_id)
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        rows
+    };
+    mint_urls(cfg, tenant.app_id, blobs, &keys, attachments).await;
+    Ok(())
 }
 
 pub fn modality_from_mime(mime: &str) -> Option<String> {
