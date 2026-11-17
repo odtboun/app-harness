@@ -429,16 +429,18 @@ impl RunCtx {
     /// The per-run money ceiling: `input.budget.max_cost_usd`, in integer micro-USD
     /// so a comparison is exact. Absent means no ceiling; the existing monthly/daily
     /// quotas still apply either way.
-    fn assert_budget(&self) -> Result<(), AppError> {
-        let Some(usd) = self
-            .run
+    pub fn budget_ceiling_micros(&self) -> Option<i64> {
+        self.run
             .input
             .pointer("/budget/max_cost_usd")
             .and_then(|v| v.as_f64())
-        else {
+            .map(|usd| (usd * 1_000_000.0).round() as i64)
+    }
+
+    fn assert_budget(&self) -> Result<(), AppError> {
+        let Some(ceiling) = self.budget_ceiling_micros() else {
             return Ok(());
         };
-        let ceiling = (usd * 1_000_000.0).round() as i64;
         // `>=`, not `>`: a ceiling of zero must spend zero, and a run that has reached
         // its ceiling must not start another step. This is why the check is "reached"
         // and not "exceeded".
@@ -449,6 +451,22 @@ impl RunCtx {
             )));
         }
         Ok(())
+    }
+
+    /// Refuse a **predictable** spend before it is submitted. A media call is
+    /// unit × quantity and known up front, and a generated clip cannot be un-bought, so the
+    /// ceiling is compared against the estimate rather than against the spend so far. The
+    /// refusal is the same `budget_exceeded` shape a caller already handles from the
+    /// between-steps check.
+    pub fn assert_budget_for(&self, estimate_micros: i64) -> Result<(), AppError> {
+        match budget_refusal(
+            self.budget_ceiling_micros(),
+            self.cost_micros,
+            estimate_micros,
+        ) {
+            Some(message) => Err(AppError::QuotaExceeded(message)),
+            None => Ok(()),
+        }
     }
 
     pub async fn assert_not_canceled(&self) -> Result<(), AppError> {
@@ -483,6 +501,25 @@ pub fn is_suspend(err: &AppError) -> Option<&Suspend> {
         AppError::Other(inner) => inner.downcast_ref::<Suspend>(),
         _ => None,
     }
+}
+
+/// The ceiling decision for a spend that has not happened yet, kept free of the run so it
+/// can be asserted without a database. `None` means "no ceiling configured", which is a
+/// different thing from a ceiling of zero — and a ceiling of zero buys nothing.
+pub fn budget_refusal(
+    ceiling_micros: Option<i64>,
+    spent_micros: i64,
+    estimate_micros: i64,
+) -> Option<String> {
+    let ceiling = ceiling_micros?;
+    let total = spent_micros.saturating_add(estimate_micros);
+    if total <= ceiling {
+        return None;
+    }
+    Some(format!(
+        "budget_exceeded: this call would cost {estimate_micros}µ$ on top of {spent_micros}µ$ \
+         spent, past the run's {ceiling}µ$ ceiling"
+    ))
 }
 
 /// Load the journal for a run and build the execution context.
