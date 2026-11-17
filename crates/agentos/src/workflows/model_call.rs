@@ -7,6 +7,11 @@
 //! second code path for "call a model directly", because that is the fork this workspace
 //! keeps having to remove.
 //!
+//! Before that step there is one check: the call is priced (unit × quantity, from the
+//! binding) and refused with `budget_exceeded` when the estimate would cross the run's
+//! `input.budget.max_cost_usd` ceiling. A generated clip cannot be un-bought, so the
+//! between-steps budget check is too late for a spend this size.
+//!
 //! Three things happen inside that one step, in this order:
 //!
 //! 1. **Resolve the binding** — the app's `config.models` merged over the deployment's
@@ -29,7 +34,9 @@ use serde_json::{json, Value};
 use crate::attachment::Attachment;
 use crate::engine::{RunCtx, StepIo};
 use crate::providers::binding::{ModelBinding, CAPABILITIES};
-use crate::providers::media::{to_app_error, Invocation, Media, ModelOutcome, ProgressSink};
+use crate::providers::media::{
+    estimate_cost_micros, to_app_error, Invocation, Media, ModelOutcome, ProgressSink,
+};
 use crate::workflows::{app_config, artifact_url, ledger, meter, store_artifact};
 use crate::AppError;
 
@@ -159,6 +166,18 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     check_request(&capability, prompt.as_deref(), &attachments)?;
 
     let app_cfg = app_config(&ctx.io()).await;
+
+    // A media call is priced before it runs — unit × quantity on the declared inputs — and a
+    // generated clip cannot be un-bought. The ceiling is therefore checked against that
+    // estimate here, before the step submits anything to the vendor, using the same
+    // `input.budget.max_cost_usd` the engine enforces between steps.
+    let binding = resolve_binding(ctx.media.as_ref(), &app_cfg, &capability)?;
+    let estimate_micros = estimate_cost_micros(
+        &binding,
+        &invocation_for(prompt.clone(), &params, attachments.clone()),
+    );
+    ctx.assert_budget_for(estimate_micros)?;
+
     ctx.emit(
         "model.requested",
         json!({
@@ -470,5 +489,88 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code(), "model_unsupported");
         assert!(err.to_string().contains("GET /v1/models"));
+    }
+
+    // ── the estimate, and the ceiling it is checked against ────────────────
+
+    fn priced_binding(unit: &str, price_micros: i64) -> ModelBinding {
+        ModelBinding {
+            capability: "image".into(),
+            provider: "fal".into(),
+            model: "fal-ai/flux-pro/kontext/multi".into(),
+            endpoint: None,
+            transport: crate::providers::binding::TRANSPORT_SYNC.into(),
+            auth: None,
+            auth_header: String::new(),
+            auth_env: None,
+            auth_scheme: String::new(),
+            fields: crate::providers::binding::FieldMap::default(),
+            result_paths: vec!["images.0.url".into()],
+            unit: unit.into(),
+            price_micros,
+        }
+    }
+
+    #[test]
+    fn a_job_is_estimated_as_one_unit_whatever_its_length() {
+        let binding = priced_binding("job", 240_000);
+        let invocation = invocation_for(
+            Some("a clip".into()),
+            &json!({ "duration_sec": 8 }),
+            Vec::new(),
+        );
+        assert_eq!(
+            crate::providers::media::estimate_cost_micros(&binding, &invocation),
+            240_000
+        );
+        // …whereas a per-second binding multiplies by what was asked for
+        let per_second = priced_binding("second", 40_000);
+        assert_eq!(
+            crate::providers::media::estimate_cost_micros(&per_second, &invocation),
+            320_000
+        );
+    }
+
+    #[test]
+    fn an_estimate_over_the_ceiling_is_refused_before_the_vendor_is_called() {
+        let estimate = 240_000;
+        // $0.20 ceiling: refused, and the message carries both numbers
+        let refusal = crate::engine::budget_refusal(Some(200_000), 0, estimate).expect("refused");
+        assert!(refusal.starts_with("budget_exceeded:"), "{refusal}");
+        assert!(refusal.contains("240000"), "{refusal}");
+        assert!(refusal.contains("200000"), "{refusal}");
+        // the refusal is the error shape a client already handles from the chat path
+        assert_eq!(AppError::QuotaExceeded(refusal).code(), "quota_exceeded");
+
+        // exactly at the ceiling is allowed — unit × quantity is exact, not an approximation
+        assert!(crate::engine::budget_refusal(Some(240_000), 0, estimate).is_none());
+        // a zero ceiling spends zero
+        assert!(crate::engine::budget_refusal(Some(0), 0, estimate).is_some());
+        // no ceiling is not a ceiling of zero
+        assert!(crate::engine::budget_refusal(None, 0, estimate).is_none());
+        // a run that already spent most of its ceiling is refused on the remainder
+        assert!(crate::engine::budget_refusal(Some(300_000), 100_000, estimate).is_some());
+    }
+
+    #[test]
+    fn the_estimate_and_the_call_are_built_from_the_same_invocation() {
+        // One builder for both, so "what the budget was checked against" and "what was sent"
+        // cannot drift — the failure mode this check exists to prevent.
+        let attachment = attachment("image", "image/png");
+        let attachment_id = attachment.id;
+        let invocation = invocation_for(
+            Some("combine".into()),
+            &json!({ "duration_sec": 99, "aspect": "9:16", "detailed": true }),
+            vec![attachment.clone(), attachment],
+        );
+        // clamped exactly the way the call clamps it
+        assert_eq!(invocation.duration_sec, Some(99));
+        assert_eq!(invocation.aspect.as_deref(), Some("9:16"));
+        assert_eq!(invocation.detailed, Some(true));
+        // every attachment reaches the binding, in order, and the first of the modality is
+        // also in its single slot
+        assert_eq!(invocation.attachments.len(), 2);
+        assert_eq!(invocation.media().len(), 2);
+        assert_eq!(invocation.image.as_ref().map(|a| a.id), Some(attachment_id));
     }
 }

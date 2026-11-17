@@ -286,6 +286,23 @@ pub fn billed_quantity(unit: &str, invocation: &Invocation) -> f64 {
     }
 }
 
+/// Integer money: one rounding, at the end, and never a float on the wire. The pre-submit
+/// estimate and the invoice both go through here, so a budget refusal and a usage record
+/// cannot disagree about what a call costs.
+pub fn cost_micros(price_micros: i64, quantity: f64) -> i64 {
+    (price_micros as f64 * quantity).round() as i64
+}
+
+/// What a call would cost if it ran now, from the binding's price and the request's declared
+/// inputs. This is the number a budget ceiling is checked against **before** the vendor is
+/// called — a generated clip cannot be un-bought.
+pub fn estimate_cost_micros(binding: &ModelBinding, invocation: &Invocation) -> i64 {
+    cost_micros(
+        binding.price_micros,
+        billed_quantity(&binding.unit, invocation),
+    )
+}
+
 pub type ProgressSink = Arc<dyn Fn(u8, &str) + Send + Sync>;
 
 /// For calls that have no progress to report (transcription, speech).
@@ -705,7 +722,7 @@ impl Media for Fal {
         })?;
         let quantity = billed_quantity(&binding.unit, &request);
         // Integer money: one rounding, at the end, and never a float on the wire.
-        let cost_micros = (binding.price_micros as f64 * quantity).round() as i64;
+        let cost_micros = cost_micros(binding.price_micros, quantity);
         let provider = binding.provider_or("fal").to_string();
         let model = binding.model.clone();
         let unit = binding.unit.clone();
@@ -1020,7 +1037,7 @@ impl Media for MockMedia {
         progress: ProgressSink,
     ) -> anyhow::Result<ModelOutcome> {
         let quantity = billed_quantity(&binding.unit, &request);
-        let cost_micros = (binding.price_micros as f64 * quantity).round() as i64;
+        let cost_micros = cost_micros(binding.price_micros, quantity);
         let prompt = request.prompt.clone().unwrap_or_default();
         let finish = |result: MediaResult| ModelOutcome {
             text: None,
