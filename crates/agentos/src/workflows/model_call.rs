@@ -35,10 +35,15 @@ use crate::AppError;
 
 /// Which attachment modalities a capability takes, and how many (`MODEL_BINDINGS.md` §3).
 /// `None` means the runtime does not execute that capability at all.
+///
+/// `image` takes as many stills as a run may carry, because an edit model can take a list
+/// (`{"image_urls": [..]}`) — the *binding* says whether its field is a list, and a scalar
+/// field receives the first. Every other capability is one input, which is what its
+/// providers document.
 pub fn accepted_modalities(capability: &str) -> Option<(&'static [&'static str], usize)> {
     match capability {
         // A still in, a still out — with a reference it is img2img.
-        "image" => Some((&["image"], 1)),
+        "image" => Some((&["image"], crate::attachment::MAX_ATTACHMENTS_PER_RUN)),
         // A still or a clip in, a clip out: image-to-video or video-to-video.
         "video" => Some((&["image", "video"], 1)),
         "video_understanding" => Some((&["video"], 1)),
@@ -187,6 +192,46 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     Ok(outcome)
 }
 
+/// The one place an `Invocation` is built from a run's inputs, so the pre-submit cost
+/// estimate and the call itself cannot disagree about what would be sent.
+fn invocation_for(
+    prompt: Option<String>,
+    params: &Value,
+    attachments: Vec<Attachment>,
+) -> Invocation {
+    let mut invocation = Invocation {
+        prompt,
+        duration_sec: params
+            .get("duration_sec")
+            .and_then(|v| v.as_u64())
+            .map(|secs| secs.clamp(1, 600) as u32),
+        aspect: params
+            .get("aspect")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        detailed: params.get("detailed").and_then(|v| v.as_bool()),
+        voice: params
+            .get("voice")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        ..Default::default()
+    };
+    for attachment in attachments {
+        // The single slots are the first of their modality; `attachments` keeps every one,
+        // in order, for an array-shaped field.
+        let slot = match attachment.modality.as_str() {
+            "video" => &mut invocation.video,
+            "audio" => &mut invocation.audio,
+            _ => &mut invocation.image,
+        };
+        if slot.is_none() {
+            *slot = Some(attachment.clone());
+        }
+        invocation.attachments.push(attachment);
+    }
+    invocation
+}
+
 /// One journaled call. Everything a binding says it can do, done once: resolve, mint a
 /// signed url, execute, store the bytes, meter in the binding's unit.
 async fn invoke_step(
@@ -206,34 +251,16 @@ async fn invoke_step(
         )));
     }
 
-    let mut invocation = Invocation {
-        prompt: prompt.clone(),
-        duration_sec: params
-            .get("duration_sec")
-            .and_then(|v| v.as_u64())
-            .map(|secs| secs.clamp(1, 600) as u32),
-        aspect: params
-            .get("aspect")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        detailed: params.get("detailed").and_then(|v| v.as_bool()),
-        voice: params
-            .get("voice")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        ..Default::default()
-    };
-    for mut attachment in attachments {
-        // §4: the vendor gets a signed, expiring, read-only artifact url — never a user
-        // JWT, which would leak a session to a third party.
-        attachment.url = Some(artifact_url(&io.cfg, io.tenant.app_id, attachment.id));
-        attachment.data = None;
-        match attachment.modality.as_str() {
-            "video" => invocation.video = Some(attachment),
-            "audio" => invocation.audio = Some(attachment),
-            _ => invocation.image = Some(attachment),
+    let invocation = {
+        let mut attachments = attachments;
+        for attachment in &mut attachments {
+            // §4: the vendor gets a signed, expiring, read-only artifact url — never a user
+            // JWT, which would leak a session to a third party.
+            attachment.url = Some(artifact_url(&io.cfg, io.tenant.app_id, attachment.id));
+            attachment.data = None;
         }
-    }
+        invocation_for(prompt.clone(), params, attachments)
+    };
 
     // Provider progress → run events, so a queue poll on a long clip is visible in the
     // stream rather than a silent minute.
