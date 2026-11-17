@@ -94,6 +94,10 @@ pub struct PushConfig {
 #[derive(Clone, Debug)]
 pub struct S3Config {
     pub endpoint: Option<String>,
+    /// The same bucket at a host a third party can reach, for presigned GET URLs handed to a
+    /// model provider. Defaults to `endpoint` — set it when the store is only reachable
+    /// inside the deployment's network.
+    pub public_endpoint: Option<String>,
     pub bucket: String,
     pub access_key: String,
     pub secret_key: String,
@@ -109,6 +113,9 @@ impl Config {
         let llm_provider = var("LLM_PROVIDER", "mock");
         let media_provider = var("MEDIA_PROVIDER", "mock");
         let s3_endpoint = env::var("S3_ENDPOINT").ok().filter(|v| !v.is_empty());
+        let s3_public_endpoint = env::var("S3_PUBLIC_ENDPOINT")
+            .ok()
+            .filter(|v| !v.is_empty());
         Self {
             env_name: var("APP_ENV", "dev"),
             app_db_password: env::var("APP_DB_PASSWORD").ok().filter(|v| !v.is_empty()),
@@ -180,6 +187,7 @@ impl Config {
             },
             s3: S3Config {
                 endpoint: s3_endpoint,
+                public_endpoint: s3_public_endpoint,
                 bucket: var("S3_BUCKET", "agentos-artifacts"),
                 access_key: var("S3_ACCESS_KEY", "minioadmin"),
                 secret_key: var("S3_SECRET_KEY", "minioadmin"),
@@ -252,6 +260,7 @@ pub fn test_config() -> Config {
         },
         s3: S3Config {
             endpoint: None,
+            public_endpoint: None,
             bucket: "test".into(),
             access_key: "test".into(),
             secret_key: "test".into(),

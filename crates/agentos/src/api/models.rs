@@ -108,6 +108,7 @@ pub async fn invoke(
         &state.pool,
         &tenant,
         &state.cfg,
+        state.blobs.as_ref(),
         &body.attachments,
         // An upload (`attachment`) or a previous generation can be fed back in — a media
         // result is input (MEDIA.md §6).

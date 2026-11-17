@@ -154,6 +154,7 @@ pub async fn create(
         &state.pool,
         &tenant,
         &state.cfg,
+        state.blobs.as_ref(),
         &body.attachments,
         &["attachment"],
     )
@@ -189,6 +190,7 @@ pub async fn create(
                 &state.pool,
                 &tenant,
                 &state.cfg,
+                state.blobs.as_ref(),
                 &[id],
                 &["attachment", "image", "video"],
             )

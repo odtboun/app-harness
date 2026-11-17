@@ -272,10 +272,18 @@ async fn invoke_step(
 
     let invocation = {
         let mut attachments = attachments;
+        // §4: the vendor gets a signed, expiring, read-only url — never a user JWT, which
+        // would leak a session to a third party. Minted here, at execution time, because the
+        // journal carries ids and metadata only and a url expires between attempts.
+        crate::attachment::vendor_urls(
+            &io.pool,
+            &io.tenant,
+            &io.cfg,
+            io.blobs.as_ref(),
+            &mut attachments,
+        )
+        .await?;
         for attachment in &mut attachments {
-            // §4: the vendor gets a signed, expiring, read-only artifact url — never a user
-            // JWT, which would leak a session to a third party.
-            attachment.url = Some(artifact_url(&io.cfg, io.tenant.app_id, attachment.id));
             attachment.data = None;
         }
         invocation_for(prompt.clone(), params, attachments)
