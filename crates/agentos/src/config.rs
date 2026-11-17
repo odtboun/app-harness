@@ -69,6 +69,12 @@ pub struct MediaConfig {
     pub bindings: Option<serde_json::Value>,
     pub tts_model: String,
     pub stt_model: String,
+    /// How long a queue job may stay pending before the runtime gives up on it, in
+    /// milliseconds. A video model measured at 280 s is normal for the vendors this
+    /// runtime targets, so the ceiling is a deployment decision (`MEDIA_POLL_MAX_WAIT_MS`)
+    /// and not a constant in the poll loop. Exceeding it is a provider error that names
+    /// this key, so an operator knows exactly what to raise.
+    pub poll_max_wait_ms: i64,
     pub price_micros_per_image: i64,
     /// The units are the ones providers bill in (MEDIA.md §8).
     pub price_micros_per_second: i64,
@@ -148,6 +154,11 @@ impl Config {
                     .and_then(|v| serde_json::from_str(&v).ok()),
                 tts_model: var("FAL_TTS_MODEL", ""),
                 stt_model: var("FAL_STT_MODEL", ""),
+                // Ten minutes: long enough for a queue-only video model, short enough that a
+                // stuck job frees its worker the same hour it got stuck.
+                poll_max_wait_ms: var("MEDIA_POLL_MAX_WAIT_MS", "600000")
+                    .parse()
+                    .unwrap_or(600_000),
                 price_micros_per_image: var("FAL_PRICE_MICROS_PER_IMAGE", "3000")
                     .parse()
                     .unwrap_or(3_000),
@@ -232,6 +243,7 @@ pub fn test_config() -> Config {
             bindings: None,
             tts_model: String::new(),
             stt_model: String::new(),
+            poll_max_wait_ms: 600_000,
             price_micros_per_image: 3_000,
             price_micros_per_second: 40_000,
             price_micros_per_second_understanding: 2_000,
