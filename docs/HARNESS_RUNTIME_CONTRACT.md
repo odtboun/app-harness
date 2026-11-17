@@ -177,6 +177,12 @@ the two numbers diverge the moment it picks a different vendor. The runtime repo
 adding the receipt is a column on `usage_records` and a field here, not a semantic change — record it as
 a follow-up rather than silently pretending the estimate is the bill.
 
+For media there is nothing to reconcile: a generation is priced from its binding as `unit × quantity`
+(`image`, `second`, `minute`, `kchar`, `job`), and that product is both the estimate a budget is checked
+against and the number written to `usage_records`. Because it is known in advance, `model_call` compares it
+with `input.budget.max_cost_usd` **before** submitting the job — a generated clip cannot be un-bought — and
+refuses with `budget_exceeded` rather than discovering the overrun after the vendor was paid.
+
 ### 2.5 Tools: declaration carries the mode, the engine journals the intent
 
 The declaration lives with the app context (`tools/<name>.yaml`), so what the model sees and what the
@@ -234,9 +240,10 @@ foreign id is `404`, not a silent empty list (the RLS trap in reverse). No new t
 | `studio_job` | `kind: "image"` (default), `reference: <attachment id>` for img2img | — | `kind: "video"`: text-to-video; an **image** reference is image-to-video, a **video** reference is video-to-video (Fal Kling/Wan/LTX-2, `{prompt, video_url}`) |
 
 **Accounting.** Media costs are recorded with the unit the provider bills in — `usage_records.unit` gains
-`image`, `second`, `minute`, `kchar` beside today's `run` and `tokens`. The `unit` column already exists,
-so this is a value, not a schema change. A generated artifact also carries `provider`, `model` and
-`cost_micros` in `artifacts.meta`.
+`image`, `second`, `minute`, `kchar` and `job` beside today's `run` and `tokens`. `job` is the per-run unit:
+`quantity = 1`, so the binding's price is the whole cost and a duration or character count cannot multiply
+it. The `unit` column already exists and has no CHECK constraint, so this is a value, not a schema change. A
+generated artifact also carries `provider`, `model` and `cost_micros` in `artifacts.meta`.
 
 **Exactly-once.** Generation happens inside a journaled step, so a resumed run replays the artifact id
 instead of paying again. That is the same property `apply_side_effect` gives a real-world side effect, and
@@ -244,9 +251,25 @@ it is why generation is a workflow step rather than an HTTP call inside the requ
 
 **Video in is Fal's job, and the user turn never carries a chat video part.** Fal accepts video in two
 shapes: *understanding* (`fal-ai/video-understanding`, `{video_url, prompt}` → `{output}`) and
-*video-to-video* (Kling/Wan/LTX-2, `{prompt, video_url}`). Both need a reachable URL, so the runtime hands
-Fal the artifact's `public_base_url` URL, and an attachment with no URL is `media_invalid` before any spend.
-The understanding call is a journaled step: a resumed run replays the description instead of paying twice.
+*video-to-video* (Kling/Wan/LTX-2, `{prompt, video_url}`). Both need a reachable URL: the runtime mints a
+**presigned GET** on the deployment's own bucket (`S3_PUBLIC_ENDPOINT` when that bucket is only reachable
+inside the network) at the moment the step executes, and falls back to its own signed artifact URL where the
+blob backend cannot presign (the filesystem driver). Bytes stay where they already are — read-only, expiring,
+no copy at the vendor and no second storage account — because a model provider takes a URL for media input
+and never inline bytes. An attachment with no URL at all is `media_invalid` before any spend. The
+understanding call is a journaled step: a resumed run replays the description instead of paying twice.
+
+**One semantic input, a list of values.** A `fields` entry is either the string form
+(`"image_url": "image_url"`) or the object form (`"image_url": {"name": "image_urls", "array": true}`), which
+puts `{"image_urls": [url1, url2, …]}` in the body. An array-shaped field receives **every** attachment of
+that modality in the caller's order; a scalar field receives the first, which is what every existing binding
+does. `image` accepts up to `MAX_ATTACHMENTS_PER_RUN` (8) stills — the binding, not the capability table,
+decides whether it can use more than one.
+
+**The poll ceiling is configuration.** A queued job is polled until `media.poll_max_wait_ms`
+(`MEDIA_POLL_MAX_WAIT_MS`, default `600000`) has elapsed, backing off from 250 ms to 1 s per request.
+Exceeding it is a `media_provider_error` that names the model and the config key. A measured 280 s video job
+is normal for the vendors in scope; a fixed 180 s ceiling failed it.
 
 **Not in v1, and this is the honest line:** no bundled transcoding (no ffmpeg, no image crate), no video
 part on a chat completion provider, no duplex audio, no audio track on generated video. The mock produces
@@ -267,7 +290,7 @@ after the first paying app exists.
 | 3 | Cache + prefix fields on the run and in `usage` | zero matches for `cache_read`, `prefix_hash`, `cached_tokens` in `crates/` | 1 migration + adapter plumbing, ~1 day | **landed** — `runs.cache_read_tokens` / `cache_write_tokens`, `usage_records` too; OpenRouter reads `prompt_tokens_details.cached_tokens` and subtracts |
 | 4 | Memory moves out of the system prompt into the user block | `workflows/chat.rs:78` concatenates memory **inside** the cached block | small diff, ~half a day | **landed** — system = app prefix only; memory + `users.meta` become a second system segment |
 | 5 | Tool declarations read from the context; modes enforced; intent-before-effect | `apply_side_effect` exists; modes do not, and `LlmRequest` has **no `tools` field** — this is new capability, not a port | ~8–12 days | **not started** |
-| 6 | Per-run budget (`max_cost_usd`, `max_steps`) beside the existing quotas | `enforce_quota` is monthly/daily only | ~half a day | **landed (money only)** — `max_cost_usd` checked before every step; `max_steps` still absent |
+| 6 | Per-run budget (`max_cost_usd`, `max_steps`) beside the existing quotas | `enforce_quota` is monthly/daily only | ~half a day | **landed (money only)** — `max_cost_usd` checked before every step, and in `model_call` against the call's own estimate before it is submitted; `max_steps` still absent |
 | 7 | Per-app provider credentials | `state.rs:18 llm: Arc<dyn Llm>` is process-wide; `route_model` picks a *model* only | see §8.1 — a product decision first | **blocked on §8.1** |
 
 **Not in the MVP, and deliberately:** compute/sandbox (L3), schedules, multi-region, dashboards, a second
