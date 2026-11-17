@@ -286,6 +286,28 @@ pub fn billed_quantity(unit: &str, invocation: &Invocation) -> f64 {
     }
 }
 
+/// What a call is billed once the output exists. A per-megapixel binding bills for the
+/// size it produced, which is only known after the artifact is in hand; everything else
+/// bills the quantity computed from the request. One rule, both providers, so a mock run
+/// and a live run cannot disagree about what a call cost.
+pub fn billed_after_output(
+    unit: &str,
+    price_micros: i64,
+    quantity: f64,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> (f64, i64) {
+    if unit == "megapixel" {
+        if let (Some(w), Some(h)) = (width, height) {
+            if w > 0 && h > 0 {
+                let megapixels = f64::from(w) * f64::from(h) / 1_000_000.0;
+                return (megapixels, cost_micros(price_micros, megapixels));
+            }
+        }
+    }
+    (quantity, cost_micros(price_micros, quantity))
+}
+
 /// Integer money: one rounding, at the end, and never a float on the wire. The pre-submit
 /// estimate and the invoice both go through here, so a budget refusal and a usage record
 /// cannot disagree about what a call costs.
@@ -766,6 +788,15 @@ impl Media for Fal {
             "tts" if content_type == "audio/wav" => crate::providers::wav::duration_ms(&bytes),
             _ => None,
         };
+        // Prefer what the response says; fall back to the artifact's own header, because a
+        // per-megapixel price needs the produced size and not every vendor repeats it.
+        let decoded = crate::providers::png::dimensions(&bytes);
+        let width = sibling_dimension(&response, &path, "width").or(decoded.map(|(w, _)| w));
+        let height = sibling_dimension(&response, &path, "height").or(decoded.map(|(_, h)| h));
+        // A per-megapixel model bills for what it produced; the size is only known now, so
+        // the quantity and the money move together, from one raw product.
+        let (billed_quantity, billed_cost_micros) =
+            billed_after_output(&binding.unit, binding.price_micros, quantity, width, height);
         progress(100, "done");
         Ok(ModelOutcome {
             text: None,
@@ -780,10 +811,10 @@ impl Media for Fal {
             provider,
             model,
             unit,
-            quantity,
-            cost_micros,
-            width: sibling_dimension(&response, &path, "width"),
-            height: sibling_dimension(&response, &path, "height"),
+            quantity: billed_quantity,
+            cost_micros: billed_cost_micros,
+            width,
+            height,
             duration_ms,
         })
     }
@@ -1036,22 +1067,33 @@ impl Media for MockMedia {
         request: Invocation,
         progress: ProgressSink,
     ) -> anyhow::Result<ModelOutcome> {
-        let quantity = billed_quantity(&binding.unit, &request);
-        let cost_micros = cost_micros(binding.price_micros, quantity);
+        let estimated = billed_quantity(&binding.unit, &request);
+        // Text answers have no output size; the request's own quantity is the bill.
+        let (quantity, cost_micros) =
+            billed_after_output(&binding.unit, binding.price_micros, estimated, None, None);
         let prompt = request.prompt.clone().unwrap_or_default();
-        let finish = |result: MediaResult| ModelOutcome {
-            text: None,
-            bytes: Some(result.bytes),
-            content_type: Some(result.content_type),
-            modality: result.modality,
-            provider: "mock".into(),
-            model: binding.model.clone(),
-            unit: binding.unit.clone(),
-            quantity,
-            cost_micros,
-            width: result.width,
-            height: result.height,
-            duration_ms: result.duration_ms,
+        let finish = |result: MediaResult| {
+            let (quantity, cost_micros) = billed_after_output(
+                &binding.unit,
+                binding.price_micros,
+                estimated,
+                result.width,
+                result.height,
+            );
+            ModelOutcome {
+                text: None,
+                bytes: Some(result.bytes),
+                content_type: Some(result.content_type),
+                modality: result.modality,
+                provider: "mock".into(),
+                model: binding.model.clone(),
+                unit: binding.unit.clone(),
+                quantity,
+                cost_micros,
+                width: result.width,
+                height: result.height,
+                duration_ms: result.duration_ms,
+            }
         };
         match binding.capability.as_str() {
             "image" => {
@@ -1893,5 +1935,39 @@ mod tests {
         assert_eq!(outcome.quantity, 1.0);
         assert_eq!(outcome.cost_micros, 250_000);
         assert_eq!(billed_quantity("job", &Invocation::default()), 1.0);
+    }
+
+    /// Most image models on fal bill per output megapixel (`fal-ai/flux/schnell` is
+    /// $0.003/MP), and the size is only known once the artifact exists.
+    #[tokio::test]
+    async fn a_megapixel_unit_bills_the_outputs_own_pixels() {
+        let mut binding = ModelBinding::mock_defaults(&crate::config::test_config())
+            .into_iter()
+            .find(|b| b.capability == "image")
+            .expect("mock image binding");
+        binding.unit = "megapixel".into();
+        binding.price_micros = 3_000;
+        let outcome = mock()
+            .invoke(
+                &binding,
+                Invocation {
+                    prompt: Some("a still".into()),
+                    ..Default::default()
+                },
+                silent_sink(),
+            )
+            .await
+            .expect("the mock answers");
+        // The mock's PNG carries its own size, so the quantity is whatever it produced.
+        let pixels =
+            f64::from(outcome.width.expect("width")) * f64::from(outcome.height.expect("height"));
+        assert!(pixels > 0.0);
+        assert!((outcome.quantity - pixels / 1_000_000.0).abs() < 1e-9);
+        assert_eq!(
+            outcome.cost_micros,
+            cost_micros(3_000, pixels / 1_000_000.0)
+        );
+        // Before the call, and with no size in the request, the estimate assumes 1 MP.
+        assert_eq!(billed_quantity("megapixel", &Invocation::default()), 1.0);
     }
 }
