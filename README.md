@@ -370,6 +370,8 @@ docs/                    MVP_SCOPE · ARCHITECTURE · V1_PLAN · STRATEGY · BUI
 | `MEDIA_PROVIDER` | `mock` | `fal` to go live (needs `FAL_KEY`) |
 | `LLM_MODEL` / `LLM_CHEAP_MODEL` | Haiku / Llama 8B | cheap model serves `routing.cheap_sources` cohorts |
 | `S3_ENDPOINT` / `S3_BUCKET` | MinIO / `agentos-artifacts` | empty endpoint → filesystem blob driver |
+| `S3_PUBLIC_ENDPOINT` | same as `S3_ENDPOINT` | host a model provider can reach; presigned GET urls are signed for it |
+| `MEDIA_POLL_MAX_WAIT_MS` | `600000` | how long a queued media job may stay pending before the run fails |
 | `SIGNAL_WEBHOOK_URL` | local sink | empty → events stay in the outbox |
 | `LEASE_SECONDS` | `20` | how long a dead worker's run waits before another claims it |
 | `WORKER_CONCURRENCY` | `4` | runs executed in parallel per worker process |
