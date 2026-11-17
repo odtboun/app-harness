@@ -47,7 +47,7 @@ pub const CAPABILITIES: [&str; 5] = ["image", "video", "video_understanding", "s
 /// The units a provider bills in (`MODEL_BINDINGS.md` §2, MEDIA.md §8). `job` is the
 /// per-run unit: a vendor that charges for one generation regardless of length bills
 /// `quantity = 1`, which is what a video or audio model with a flat price needs.
-pub const UNITS: [&str; 5] = ["image", "second", "minute", "kchar", "job"];
+pub const UNITS: [&str; 6] = ["image", "megapixel", "second", "minute", "kchar", "job"];
 
 /// One entry in a binding's `fields` map: which request-body field receives a semantic
 /// input, and whether that field is a list.
@@ -968,9 +968,9 @@ mod tests {
         let reason = binding.unavailable(&cfg).unwrap();
         assert!(reason.contains("websocket"), "{reason}");
         binding.transport = TRANSPORT_QUEUE.into();
-        binding.unit = "megapixel".into();
+        binding.unit = "token".into();
         let reason = binding.unavailable(&cfg).unwrap();
-        assert!(reason.contains("megapixel"), "{reason}");
+        assert!(reason.contains("token"), "{reason}");
     }
 
     #[test]
@@ -1001,7 +1001,7 @@ mod tests {
 
         // a unit no provider bills in would produce a cost nobody can reconcile
         let mut bad = ok.clone();
-        bad[0]["unit"] = json!("megapixel");
+        bad[0]["unit"] = json!("token");
         assert!(ModelBinding::validate_overrides(&bad)
             .unwrap_err()
             .contains("unit"));

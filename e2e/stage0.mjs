@@ -1070,7 +1070,7 @@ check(
 
 const rejectedOverride = await http("PATCH", `/v1/admin/apps/${luma.id}`, {
   admin: luma.secret_key,
-  body: { config: { models: [{ ...imageOverride, unit: "megapixel" }] } },
+  body: { config: { models: [{ ...imageOverride, unit: "token" }] } },
 });
 check(
   "an override that cannot be executed is rejected at save with a 400 that names the field",
