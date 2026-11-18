@@ -12,6 +12,7 @@ pub mod artifacts;
 pub mod attachments;
 pub mod events;
 pub mod ledger;
+pub mod limits;
 pub mod memory;
 pub mod models;
 pub mod notifications;
@@ -92,6 +93,14 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/apps/{id}/runs/{run_id}/events",
             get(admin::run_events),
         )
+        // Bodies are buffered before a handler sees them; 2 MB is every route except
+        // /v1/attachments, which sets its own 32 MB ceiling.
+        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
+        // Outermost, so a flood is rejected before auth touches the database.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            limits::limit,
+        ))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
         .with_state(state)

@@ -14,6 +14,10 @@ pub struct Config {
     pub admin_key: String,
     pub artifact_signing_secret: String,
     pub worker_concurrency: usize,
+    /// Edge rate limit per caller, requests/second (0 disables). A guard against a
+    /// leaked publishable key driving provider spend, not a per-app quota.
+    pub rate_limit_rps: u32,
+    pub rate_limit_burst: u32,
     pub lease_seconds: i64,
     /// Dev-only: lets a run request a simulated provider failure so retry/backoff
     /// and terminal-failure paths can be tested end to end. Off by default.
@@ -126,6 +130,8 @@ impl Config {
             admin_key: var("ADMIN_KEY", "agnt_admin_dev_key"),
             artifact_signing_secret: var("ARTIFACT_SIGNING_SECRET", "dev-only-artifact-secret"),
             worker_concurrency: var("WORKER_CONCURRENCY", "4").parse().unwrap_or(4),
+            rate_limit_rps: var("RATE_LIMIT_RPS", "100").parse().unwrap_or(100),
+            rate_limit_burst: var("RATE_LIMIT_BURST", "200").parse().unwrap_or(200),
             lease_seconds: var("LEASE_SECONDS", "20").parse().unwrap_or(20),
             allow_chaos: matches!(
                 var("ALLOW_CHAOS", "false").to_ascii_lowercase().as_str(),
@@ -229,6 +235,8 @@ pub fn test_config() -> Config {
         admin_key: "test".into(),
         artifact_signing_secret: "test".into(),
         worker_concurrency: 1,
+        rate_limit_rps: 10_000,
+        rate_limit_burst: 10_000,
         lease_seconds: 20,
         allow_chaos: false,
         worker_id: "test-worker".into(),
