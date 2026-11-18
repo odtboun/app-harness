@@ -9,7 +9,7 @@ Pick the row that matches your feature, and the migration is the same shape.
 > **No backend at all yet?** Then there is nothing to migrate — start with the App Harness, which *is* the
 > backend: one container, `POST /v1/session` + `POST /v1/runs` + SSE, and the Swift SDK in
 > `packages/client-swift`. Add the models you need with `GET/POST /v1/models/{capability}`
-> (`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6). The one thing it cannot do yet is let the model call your
+> (`docs/SDK_HARNESS_CONTRACT.md` §2.6). The one thing it cannot do yet is let the model call your
 > app's API mid-run: that is the App SDK (`leftspin-sdk`, MIT) running inside a Node service you
 > write. §0 of `leftspin-harness/docs/DEPLOY.md` has the side-by-side, and
 > `leftspin-harness/examples/server/` is that service in ~90 lines. Both share the same `leftspin/`
@@ -148,7 +148,7 @@ leftspin runs tail <run-id> --app <id> --secret-key sk_…
 ## 5. What is not covered yet — say it before you promise it
 
 **Image input is covered now.** The gap that used to be here closed with the media contract
-(`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6):
+(`docs/SDK_HARNESS_CONTRACT.md` §2.6):
 
 - `POST /v1/attachments` takes a base64 image — or audio, or video — and returns an attachment id. It is
   an artifact row with `run_id = null`, so no new schema.
