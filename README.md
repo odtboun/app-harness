@@ -195,9 +195,19 @@ make deploy-local                 # run it on :8090 with demo apps, mock models
 maritime create my-app --repo https://github.com/<you>/<repo> \
   --dockerfile deploy/allinone/Dockerfile --public --port 8080 --memory 4096
 
-# or any VPS
-scp -r deploy/vps root@host:/opt/leftspin && ssh root@host 'cd /opt/leftspin && ./bootstrap.sh api.example.com'
+# or any VPS, from this checkout — one command, prints the admin key at the end
+leftspin deploy --host root@host --domain api.example.com --email you@example.com
+#   (--dry-run prints the ssh/rsync commands instead of running them)
+
+# prove the deployment, then rotate its secrets
+AGENTOS_API=https://api.example.com ADMIN_KEY=adm_… make smoke
+leftspin secrets rotate --file /data/secrets.env        # inside the container
 ```
+
+`make smoke` runs 10 checks against the deployed URL — TLS with a real certificate, app
+creation, a session, a completed chat run, the SSE replay, usage, and the ledger chain —
+and stops at the first failure. Backups are `make backup` + `make drill`; see
+[`docs/DEPLOY.md`](docs/DEPLOY.md) §Backups.
 
 Then create the app on that deployment and write the Xcode config:
 

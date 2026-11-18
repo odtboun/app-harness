@@ -11,6 +11,29 @@ and the scheduler, so a single container is a complete backend with no external 
 
 ---
 
+## 0. From your laptop: `leftspin deploy`
+
+If you have a host with an SSH key and a DNS record already pointing at it, this is the whole
+deploy — preflight, rsync, build, TLS, health check, and the admin key read back:
+
+```bash
+leftspin deploy --host root@203.0.113.9 --domain api.example.com --email you@example.com
+```
+
+It excludes `target/`, `node_modules/`, `.git/`, `.data/` and `.env`, so no secret leaves the
+machine; the container generates its own on first boot. Provider keys can ride in `.env.deploy`
+(gitignored) which `bootstrap.sh` copies to `.env` before the first start.
+
+Then prove it, from anywhere:
+
+```bash
+AGENTOS_API=https://api.example.com ADMIN_KEY=adm_… make smoke
+```
+
+`--dry-run` prints the exact `ssh`/`rsync` commands. The ssh hop is the one step that cannot be
+exercised without a host; everything after it (compose, Caddy, TLS, the container) is the same
+stack as §3.
+
 ## 1. maritime.sh (fastest, $1/mo)
 
 A maritime "agent box" is a persistent Linux box that sleeps when idle and wakes on the next request.
