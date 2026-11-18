@@ -939,12 +939,12 @@ mod tests {
             .into_iter()
             .find(|b| b.capability == "video_understanding")
             .unwrap();
-        binding.auth_env = Some("AGENTOS_TEST_KEY_THAT_IS_NOT_SET".into());
+        binding.auth_env = Some("HARNESS_TEST_KEY_THAT_IS_NOT_SET".into());
         let reason = binding
             .unavailable(&cfg)
             .expect("unavailable without a key");
         assert!(
-            reason.contains("AGENTOS_TEST_KEY_THAT_IS_NOT_SET"),
+            reason.contains("HARNESS_TEST_KEY_THAT_IS_NOT_SET"),
             "{reason}"
         );
         // the reason is a name, never a value

@@ -173,7 +173,7 @@ the same table:
 ```
 
 `cache_read_tokens` is not optional. It is the number the entire caching claim rests on, and today it does
-not exist anywhere in `crates/agentos/src` (§5.3).
+not exist anywhere in `crates/harness/src` (§5.3).
 
 **The provider's own receipt is a second number, and it is not `cost_usd`.** `cost_usd` here is the
 estimate from a price table; `provider_cost_usd` is what the provider says it will bill (OpenRouter
@@ -334,7 +334,7 @@ after the first paying app exists.
 | # | Change | Anchor today | Cost (est.) | State |
 |---|---|---|---|---|
 | 1 | `app_contexts` table + `active_context_version`; run records the version | `api/runs.rs::CreateRun` inserts `config_version` + `config_snapshot` — extend | 1 migration + ~1 day | **landed** — `migrations/0006_harness_contract.sql`; `POST/GET /v1/admin/apps/{id}/context` |
-| 2 | Rust packager: canonical JSON, section order, `sha256({system, tools})` | `workflows/mod.rs:243 system_prompt()` returns a string | ~1–2 days | **landed** — `crates/agentos/src/prompt.rs`; byte-identical to the TS packager (§6, case 1) |
+| 2 | Rust packager: canonical JSON, section order, `sha256({system, tools})` | `workflows/mod.rs:243 system_prompt()` returns a string | ~1–2 days | **landed** — `crates/harness/src/prompt.rs`; byte-identical to the TS packager (§6, case 1) |
 | 3 | Cache + prefix fields on the run and in `usage` | zero matches for `cache_read`, `prefix_hash`, `cached_tokens` in `crates/` | 1 migration + adapter plumbing, ~1 day | **landed** — `runs.cache_read_tokens` / `cache_write_tokens`, `usage_records` too; OpenRouter reads `prompt_tokens_details.cached_tokens` and subtracts |
 | 4 | Memory moves out of the system prompt into the user block | `workflows/chat.rs:78` concatenates memory **inside** the cached block | small diff, ~half a day | **landed** — system = app prefix only; memory + `users.meta` become a second system segment |
 | 5 | Tool declarations read from the context; modes enforced; intent-before-effect | `apply_side_effect` exists; modes do not, and `LlmRequest` has **no `tools` field** — this is new capability, not a port | ~8–12 days | **not started** |
@@ -393,7 +393,7 @@ needs a new field in §2, that is a flag that the level is really a different pr
    changes between turns. The cross-user hit rate this product sells is currently ~0 — and invisible,
    because of item 3.
 3. **No cache accounting exists.** `grep -rn "cache_read\|cache_hit\|prefix_hash\|cached_tokens"
-   crates/agentos/src` returns nothing. Cost per run is tracked (`cost_micros`); where the tokens came
+   crates/harness/src` returns nothing. Cost per run is tracked (`cost_micros`); where the tokens came
    from is not. A cost claim you cannot decompose is one you cannot defend to a buyer.
 4. **The provider is process-wide** (`state.rs:18`). Every app on a deployment shares one key and one
    provider. That is fine for a single-tenant deployment and incompatible with L1 for more than one
@@ -434,7 +434,7 @@ must change the hash.
 
 **Case 1 is already real, without the fixture directory.** `leftspin push` (harness) loads
 `leftspin/`, normalises it and posts the spec; the App Harness packs it independently in
-`crates/agentos/src/prompt.rs`. On the `wander` fixture both sides report prefix
+`crates/harness/src/prompt.rs`. On the `wander` fixture both sides report prefix
 `9af73a0f14e6762af6647f4e7631b24544a330c4b6f0569e37aca705bd226931` and 297 estimated tokens, and the
 run records that same hash. Two independent implementations of the same rules, one hash — which is the
 only useful meaning of "the same harness". The fixture directory still adds the event sequence and the

@@ -72,13 +72,13 @@ pub async fn migrate(pool: &PgPool, app_password: Option<&str>) -> anyhow::Resul
     // the box. A real deployment must rotate it, or every database in the world
     // shares the same credential.
     if let Some(password) = app_password {
-        sqlx::raw_sql("alter role agentos_app with password $1")
+        sqlx::raw_sql("alter role harness_app with password $1")
             .execute(pool)
             .await
             .ok();
         // raw_sql has no bind parameters; use a quoted literal instead
         let escaped = password.replace('\'', "''");
-        sqlx::query(&format!("alter role agentos_app with password '{escaped}'"))
+        sqlx::query(&format!("alter role harness_app with password '{escaped}'"))
             .execute(pool)
             .await?;
     }

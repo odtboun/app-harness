@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const API = process.env.AGENTOS_API ?? "http://localhost:8080";
+const API = process.env.HARNESS_API ?? "http://localhost:8080";
 const ADMIN = process.env.ADMIN_KEY ?? "agnt_admin_dev_key";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const BIN = path.join(ROOT, "target/debug/harness");

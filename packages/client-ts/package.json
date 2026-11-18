@@ -1,7 +1,7 @@
 {
   "name": "leftspin-client",
   "version": "0.2.0",
-  "description": "Client SDK for the AgentOS mobile AI runtime: keys stay server-side, runs are durable, streams resume.",
+  "description": "Client SDK for the App Harness mobile AI runtime: keys stay server-side, runs are durable, streams resume.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",

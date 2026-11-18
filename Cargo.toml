@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/agentos"]
+members = ["crates/harness"]
 resolver = "2"
 
 [profile.dev]

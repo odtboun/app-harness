@@ -36,7 +36,7 @@ const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      const eventId = req.headers["x-agentos-event-id"] ?? "unknown";
+      const eventId = req.headers["x-harness-event-id"] ?? "unknown";
       const record = {
         receivedAt: new Date().toISOString(),
         eventId,

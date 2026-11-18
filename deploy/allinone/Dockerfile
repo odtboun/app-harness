@@ -14,9 +14,9 @@
 FROM rust:1-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
-COPY crates/agentos/Cargo.toml crates/agentos/Cargo.toml
-COPY crates/agentos/migrations crates/agentos/migrations
-COPY crates/agentos/src crates/agentos/src
+COPY crates/harness/Cargo.toml crates/harness/Cargo.toml
+COPY crates/harness/migrations crates/harness/migrations
+COPY crates/harness/src crates/harness/src
 RUN cargo build --release --bin harness
 
 FROM postgres:16-bookworm
@@ -33,7 +33,7 @@ COPY deploy/allinone/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh && mkdir -p /data && chown postgres:postgres /data
 
 ENV BIND_ADDR=0.0.0.0:8080 \
-    AGENTOS_DATA_DIR=/data \
+    HARNESS_DATA_DIR=/data \
     PGDATA=/data/pg \
     LLM_PROVIDER=mock \
     MEDIA_PROVIDER=mock \

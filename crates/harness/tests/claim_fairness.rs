@@ -15,11 +15,11 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// Creates `agentos_t_<8 hex>`, migrates it, returns the pool and the database name.
+/// Creates `harness_t_<8 hex>`, migrates it, returns the pool and the database name.
 async fn scratch_db() -> Option<(PgPool, String)> {
     let admin_url = std::env::var("DATABASE_ADMIN_URL").ok()?;
     let admin = PgPool::connect(&admin_url).await.ok()?;
-    let name = format!("agentos_t_{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let name = format!("harness_t_{}", &Uuid::new_v4().simple().to_string()[..8]);
     sqlx::query(&format!("create database {name}"))
         .execute(&admin)
         .await
@@ -27,7 +27,7 @@ async fn scratch_db() -> Option<(PgPool, String)> {
 
     let url = with_database(&admin_url, &name);
     let pool = PgPool::connect(&url).await.expect("connect scratch db");
-    agentos::db::migrate(&pool, None).await.expect("migrate");
+    harness::db::migrate(&pool, None).await.expect("migrate");
     admin.close().await;
     Some((pool, name))
 }

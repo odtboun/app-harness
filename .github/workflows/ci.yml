@@ -14,14 +14,14 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   # runtime DB role (RLS enforced) and the admin role used for migrations
-  DATABASE_URL: postgres://agentos_app:agentos_app@127.0.0.1:5432/agentos
-  DATABASE_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/agentos
+  DATABASE_URL: postgres://harness_app:harness_app@127.0.0.1:5432/app_harness
+  DATABASE_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/app_harness
   JWT_SECRET: ci-jwt-secret
   ADMIN_KEY: ci-admin-key
   ARTIFACT_SIGNING_SECRET: ci-artifact-secret
   PUBLIC_BASE_URL: http://localhost:8080
   S3_ENDPOINT: http://127.0.0.1:4566
-  S3_BUCKET: agentos-artifacts
+  S3_BUCKET: app-harness-artifacts
   S3_ACCESS_KEY: test
   S3_SECRET_KEY: test
   S3_REGION: us-east-1
@@ -76,10 +76,10 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: agentos
+          POSTGRES_DB: app_harness
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U postgres -d agentos"
+          --health-cmd "pg_isready -U postgres -d app_harness"
           --health-interval 3s
           --health-timeout 3s
           --health-retries 20
@@ -110,14 +110,14 @@ jobs:
                 -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test \
                 -e AWS_DEFAULT_REGION=us-east-1 \
                 amazon/aws-cli --endpoint-url http://127.0.0.1:4566 \
-                s3api head-bucket --bucket agentos-artifacts 2>/dev/null; then
+                s3api head-bucket --bucket app-harness-artifacts 2>/dev/null; then
               echo "bucket already present"; exit 0
             fi
             if docker run --rm --network host \
                 -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test \
                 -e AWS_DEFAULT_REGION=us-east-1 \
                 amazon/aws-cli --endpoint-url http://127.0.0.1:4566 \
-                s3 mb s3://agentos-artifacts; then
+                s3 mb s3://app-harness-artifacts; then
               echo "bucket created"; exit 0
             fi
             sleep 2

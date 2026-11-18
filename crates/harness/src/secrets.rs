@@ -150,11 +150,11 @@ pub async fn rotate(opts: RotateOptions) -> anyhow::Result<RotateReport> {
         let password = token(32);
         let pool = crate::db::connect(&admin_url).await?;
         // identifier is fixed, the password is a bound parameter
-        sqlx::query("alter role agentos_app with password $1")
+        sqlx::query("alter role harness_app with password $1")
             .bind(&password)
             .execute(&pool)
             .await
-            .context("alter role agentos_app")?;
+            .context("alter role harness_app")?;
         pool.close().await;
 
         map.insert("APP_DB_PASSWORD".into(), password.clone());
@@ -213,7 +213,7 @@ mod tests {
         std::fs::write(
             &path,
             "JWT_SECRET=old-jwt\nADMIN_KEY=old-admin\nARTIFACT_SIGNING_SECRET=old-art\n\
-             DATABASE_URL=postgres://agentos_app:oldpass@localhost:5432/agentos\n\
+             DATABASE_URL=postgres://harness_app:oldpass@localhost:5432/app_harness\n\
              APP_DB_PASSWORD=oldpass\nCUSTOM_SETTING=keep-me\n",
         )
         .expect("seed");
@@ -275,14 +275,14 @@ mod tests {
     #[test]
     fn a_database_url_keeps_its_shape_when_the_password_changes() {
         let out = with_password(
-            "postgres://agentos_app:old@db.internal:5432/agentos?sslmode=require",
+            "postgres://harness_app:old@db.internal:5432/app_harness?sslmode=require",
             "new-pass",
         )
         .expect("rewritten");
         assert_eq!(
             out,
-            "postgres://agentos_app:new-pass@db.internal:5432/agentos?sslmode=require"
+            "postgres://harness_app:new-pass@db.internal:5432/app_harness?sslmode=require"
         );
-        assert!(with_password("postgres://localhost/agentos", "x").is_none());
+        assert!(with_password("postgres://localhost/app_harness", "x").is_none());
     }
 }

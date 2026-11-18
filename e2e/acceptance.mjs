@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { LeftspinClient } from "../packages/client-ts/dist/index.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const API = process.env.AGENTOS_API ?? "http://localhost:8080";
+const API = process.env.HARNESS_API ?? "http://localhost:8080";
 const BIN = path.join(ROOT, "target/debug/harness");
 const SINK = "http://127.0.0.1:8099";
 const appsFile = JSON.parse(fs.readFileSync(path.join(ROOT, ".data/demo-apps.json"), "utf8"));
@@ -436,7 +436,7 @@ async function main() {
   let tamperBlocked = false;
   let tamperErr = "";
   try {
-    const adminUrl = process.env.DATABASE_ADMIN_URL ?? "postgres://localhost:5432/agentos";
+    const adminUrl = process.env.DATABASE_ADMIN_URL ?? "postgres://localhost:5432/app_harness";
     execSync(
       `psql ${JSON.stringify(adminUrl)} -c "update ledger set action='forged' where id=(select max(id) from ledger)"`,
       { stdio: "pipe" }

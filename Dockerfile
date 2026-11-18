@@ -2,9 +2,9 @@
 FROM rust:1-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
-COPY crates/agentos/Cargo.toml crates/agentos/Cargo.toml
-COPY crates/agentos/migrations crates/agentos/migrations
-COPY crates/agentos/src crates/agentos/src
+COPY crates/harness/Cargo.toml crates/harness/Cargo.toml
+COPY crates/harness/migrations crates/harness/migrations
+COPY crates/harness/src crates/harness/src
 RUN cargo build --release --bin harness
 
 FROM debian:bookworm-slim
@@ -13,7 +13,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /src/target/release/harness /usr/local/bin/harness
-ENV RUST_LOG=agentos=info,sqlx=warn
+ENV RUST_LOG=harness=info,sqlx=warn
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s \
   CMD curl -fsS http://127.0.0.1:8080/v1/health || exit 1

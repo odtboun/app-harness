@@ -19,7 +19,7 @@ struct Cli {
     /// Global so `leftspin runs tail <id> --api https://…` works too.
     #[arg(
         long,
-        env = "AGENTOS_API",
+        env = "HARNESS_API",
         default_value = "http://localhost:8080",
         global = true
     )]
@@ -55,23 +55,23 @@ enum Command {
     /// Workbench: create/inspect apps, edit config, rotate keys (control API client)
     Apps {
         #[command(subcommand)]
-        cmd: agentos::workbench::AppsCmd,
+        cmd: harness::workbench::AppsCmd,
         #[arg(long, env = "ADMIN_KEY", default_value = "")]
         admin_key: String,
     },
     /// Create an app on a deployment, print its keys, optionally write an Xcode xcconfig
-    Init(agentos::workbench::InitArgs),
+    Init(harness::workbench::InitArgs),
     /// Workbench: run list, live journal tail, and journal replay
     Runs {
         #[command(flatten)]
-        args: agentos::workbench::RunsArgs,
+        args: harness::workbench::RunsArgs,
         #[command(subcommand)]
-        cmd: Option<agentos::workbench::RunsCmd>,
+        cmd: Option<harness::workbench::RunsCmd>,
     },
     /// Workbench: app-wide audit ledger, with chain verification
     Ledger {
         #[command(flatten)]
-        args: agentos::workbench::LedgerArgs,
+        args: harness::workbench::LedgerArgs,
     },
     /// Ship this tree to a host and bootstrap it: Docker, Caddy, TLS, health check
     Deploy {
@@ -107,7 +107,7 @@ enum SecretsCmd {
         /// Keep the control-plane key (rotating it mid-incident locks you out)
         #[arg(long)]
         keep_admin: bool,
-        /// Also rotate the agentos_app database password (needs DATABASE_ADMIN_URL)
+        /// Also rotate the harness_app database password (needs DATABASE_ADMIN_URL)
         #[arg(long)]
         rotate_db: bool,
     },
@@ -119,12 +119,12 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "agentos=info,sqlx=warn,tower_http=warn".into()),
+                .unwrap_or_else(|_| "harness=info,sqlx=warn,tower_http=warn".into()),
         )
         .init();
 
     let cli = Cli::parse();
-    let cfg = agentos::config::Config::from_env();
+    let cfg = harness::config::Config::from_env();
 
     let api = cli.api.clone();
     match cli.command {
@@ -135,7 +135,7 @@ async fn main() -> anyhow::Result<()> {
             remote_path,
             dry_run,
         } => {
-            agentos::deploy::deploy(agentos::deploy::DeployArgs {
+            harness::deploy::deploy(harness::deploy::DeployArgs {
                 host,
                 domain,
                 email,
@@ -150,8 +150,8 @@ async fn main() -> anyhow::Result<()> {
                 keep_admin,
                 rotate_db,
             } => {
-                let file = file.unwrap_or_else(agentos::secrets::default_path);
-                let report = agentos::secrets::rotate(agentos::secrets::RotateOptions {
+                let file = file.unwrap_or_else(harness::secrets::default_path);
+                let report = harness::secrets::rotate(harness::secrets::RotateOptions {
                     file: file.clone(),
                     keep_admin,
                     rotate_db,
@@ -178,16 +178,16 @@ async fn main() -> anyhow::Result<()> {
         Command::Migrate => {
             let url =
                 std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
-            let pool = agentos::db::connect(&url).await?;
-            agentos::db::migrate(&pool, cfg.app_db_password.as_deref()).await?;
+            let pool = harness::db::connect(&url).await?;
+            harness::db::migrate(&pool, cfg.app_db_password.as_deref()).await?;
             println!("migrations applied");
         }
         Command::Seed { reset } => {
             let url =
                 std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
-            let pool = agentos::db::connect(&url).await?;
-            agentos::db::migrate(&pool, cfg.app_db_password.as_deref()).await?;
-            let apps = agentos::seed::seed(&pool, reset).await?;
+            let pool = harness::db::connect(&url).await?;
+            harness::db::migrate(&pool, cfg.app_db_password.as_deref()).await?;
+            let apps = harness::seed::seed(&pool, reset).await?;
             std::fs::create_dir_all(&cfg.data_dir)?;
             let payload = json!({
                 "api_url": cfg.public_base_url,
@@ -207,14 +207,14 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Serve { with_worker } => {
             guard_production(&cfg)?;
-            let state = agentos::api::bootstrap(cfg.clone()).await?;
-            tokio::spawn(agentos::api::schedules::ticker(state.clone()));
+            let state = harness::api::bootstrap(cfg.clone()).await?;
+            tokio::spawn(harness::api::schedules::ticker(state.clone()));
             if with_worker {
                 // one process, one container: the shape a $1/month deployment needs
-                tokio::spawn(agentos::engine::worker::spawn(state.clone()));
+                tokio::spawn(harness::engine::worker::spawn(state.clone()));
                 println!("  worker        embedded in this process");
             }
-            let app = agentos::api::router(state);
+            let app = harness::api::router(state);
             let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
             println!(
                 "\n  leftspin API  http://localhost:{}\n  health        /v1/health\n",
@@ -231,7 +231,7 @@ async fn main() -> anyhow::Result<()> {
             });
             shutdown_signal().await;
             tracing::info!("draining: no new connections, in-flight requests get 25s");
-            agentos::engine::worker::stop();
+            harness::engine::worker::stop();
             let _ = drain_tx.send(());
             if tokio::time::timeout(std::time::Duration::from_secs(25), server)
                 .await
@@ -244,20 +244,20 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Worker => {
             guard_production(&cfg)?;
-            let state = agentos::api::bootstrap(cfg.clone()).await?;
-            tokio::spawn(agentos::api::schedules::ticker(state.clone()));
-            tokio::spawn(agentos::engine::worker::spawn(state));
+            let state = harness::api::bootstrap(cfg.clone()).await?;
+            tokio::spawn(harness::api::schedules::ticker(state.clone()));
+            tokio::spawn(harness::engine::worker::spawn(state));
             shutdown_signal().await;
-            agentos::engine::worker::stop();
+            harness::engine::worker::stop();
             // give in-flight runs a moment; anything unfinished is recovered by the lease
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
         Command::Doctor { live } => doctor(&cfg, live).await?,
         Command::Demo => demo(&cfg, &api).await?,
-        Command::Apps { cmd, admin_key } => agentos::workbench::apps(cmd, &api, &admin_key).await?,
-        Command::Init(args) => agentos::workbench::init(&api, args).await?,
-        Command::Runs { args, cmd } => agentos::workbench::runs(args, cmd, &api).await?,
-        Command::Ledger { args } => agentos::workbench::ledger(args, &api).await?,
+        Command::Apps { cmd, admin_key } => harness::workbench::apps(cmd, &api, &admin_key).await?,
+        Command::Init(args) => harness::workbench::init(&api, args).await?,
+        Command::Runs { args, cmd } => harness::workbench::runs(args, cmd, &api).await?,
+        Command::Ledger { args } => harness::workbench::ledger(args, &api).await?,
     }
     Ok(())
 }
@@ -265,7 +265,7 @@ async fn main() -> anyhow::Result<()> {
 /// Refuse to serve a public deployment with development defaults. A deployed box
 /// with the sandbox JWT secret is a forgeable-identity bug, so this is a boot-time
 /// check rather than a warning in a log nobody reads.
-fn guard_production(cfg: &agentos::config::Config) -> anyhow::Result<()> {
+fn guard_production(cfg: &harness::config::Config) -> anyhow::Result<()> {
     if cfg.env_name != "production" {
         return Ok(());
     }
@@ -318,10 +318,10 @@ async fn shutdown_signal() {
     }
 }
 
-async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()> {
+async fn doctor(cfg: &harness::config::Config, live: bool) -> anyhow::Result<()> {
     println!("App Harness doctor\n");
     let url = std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
-    match agentos::db::connect(&url).await {
+    match harness::db::connect(&url).await {
         Ok(pool) => {
             let tables: i64 = sqlx::query_scalar(
                 "select count(*) from information_schema.tables where table_schema='public'",
@@ -338,7 +338,7 @@ async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()>
             .unwrap_or(0);
             println!("  rls tables    {rls}");
             let role: bool = sqlx::query_scalar(
-                "select exists(select 1 from pg_roles where rolname='agentos_app')",
+                "select exists(select 1 from pg_roles where rolname='harness_app')",
             )
             .fetch_one(&pool)
             .await
@@ -346,7 +346,7 @@ async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()>
             println!(
                 "  app role      {}",
                 if role {
-                    "agentos_app"
+                    "harness_app"
                 } else {
                     "MISSING (run migrate)"
                 }
@@ -354,7 +354,7 @@ async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()>
         }
         Err(err) => println!("  database      FAILED: {err}"),
     }
-    let blobs = agentos::blobs::build(cfg).await;
+    let blobs = harness::blobs::build(cfg).await;
     println!("  blobs         {} ({})", blobs.backend(), cfg.s3.bucket);
     println!(
         "  llm           {}{}",
@@ -394,10 +394,10 @@ async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()>
     // What the runtime would actually call: the provider's own binding table, which is what
     // an override (MEDIA_BINDINGS) changes. This is the line that answers "which model ran,
     // in which transport, at what price" without reading code.
-    let media: std::sync::Arc<dyn agentos::providers::media::Media> = if cfg.media_is_live() {
-        std::sync::Arc::new(agentos::providers::media::Fal::new(cfg.clone()))
+    let media: std::sync::Arc<dyn harness::providers::media::Media> = if cfg.media_is_live() {
+        std::sync::Arc::new(harness::providers::media::Fal::new(cfg.clone()))
     } else {
-        std::sync::Arc::new(agentos::providers::media::MockMedia::new(cfg.clone()))
+        std::sync::Arc::new(harness::providers::media::MockMedia::new(cfg.clone()))
     };
     let bindings = media.model_bindings();
     println!("  media bindings {}", bindings.len());
@@ -445,9 +445,9 @@ async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()>
 
 /// One real call per provider, through the same adapters the runtime uses.
 /// This is the difference between "the code compiles" and "the key works".
-async fn probe_providers(cfg: &agentos::config::Config) {
-    use agentos::providers::llm::{Llm, LlmRequest, Msg};
-    use agentos::providers::media::{ImageRequest, Media, SpeechRequest};
+async fn probe_providers(cfg: &harness::config::Config) {
+    use harness::providers::llm::{Llm, LlmRequest, Msg};
+    use harness::providers::media::{ImageRequest, Media, SpeechRequest};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -456,7 +456,7 @@ async fn probe_providers(cfg: &agentos::config::Config) {
     if !cfg.llm_is_live() {
         println!("  llm           skipped: no OPENROUTER_API_KEY / LLM_PROVIDER != openrouter");
     } else {
-        let provider = agentos::providers::llm::OpenRouter::new(cfg.clone());
+        let provider = harness::providers::llm::OpenRouter::new(cfg.clone());
         let req = LlmRequest {
             model: cfg.llm.default_model.clone(),
             messages: vec![Msg::user("Reply with exactly: ok")],
@@ -485,7 +485,7 @@ async fn probe_providers(cfg: &agentos::config::Config) {
         println!("  media         skipped: no FAL_KEY / MEDIA_PROVIDER != fal");
         return;
     }
-    let provider = agentos::providers::media::Fal::new(cfg.clone());
+    let provider = harness::providers::media::Fal::new(cfg.clone());
     let caps = provider.capabilities();
     println!(
         "  media caps    image={} video={} video_understanding={} transcribe={} speech={}",
@@ -502,7 +502,7 @@ async fn probe_providers(cfg: &agentos::config::Config) {
         reference: None,
     };
     let started = Instant::now();
-    let progress: agentos::providers::media::ProgressSink = Arc::new(|pct, note| {
+    let progress: harness::providers::media::ProgressSink = Arc::new(|pct, note| {
         if pct % 25 == 0 {
             eprintln!("    media {pct}% {note}");
         }
@@ -548,7 +548,7 @@ async fn probe_providers(cfg: &agentos::config::Config) {
     }
 }
 
-async fn demo(cfg: &agentos::config::Config, api: &str) -> anyhow::Result<()> {
+async fn demo(cfg: &harness::config::Config, api: &str) -> anyhow::Result<()> {
     let client = reqwest::Client::new();
     let health: serde_json::Value = client
         .get(format!("{api}/v1/health"))

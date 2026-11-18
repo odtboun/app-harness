@@ -13,7 +13,7 @@ while [[ -L "$src" ]]; do
   [[ "$src" != /* ]] && src="$dir/$src"
 done
 ROOT="$(cd "$(dirname "$src")/.." && pwd)"
-for candidate in "${HARNESS_BIN:-}" "${AGENTOS_BIN:-}" \
+for candidate in "${HARNESS_BIN:-}" "${HARNESS_BIN:-}" \
   "$ROOT/target/release/harness" "$ROOT/target/debug/harness"; do
   if [[ -n "$candidate" && -x "$candidate" ]]; then
     exec "$candidate" "$@"

@@ -80,12 +80,12 @@ begin
 end $$;
 
 revoke all on function claim_due_schedules(int) from public;
-grant execute on function claim_due_schedules(int) to agentos_app;
+grant execute on function claim_due_schedules(int) to harness_app;
 
 -- ─────────────────────────────── grants + RLS ───────────────────────────────
-grant select, insert, update, delete on schedules to agentos_app;
-grant select, insert, update, delete on response_cache to agentos_app;
-grant usage, select on sequence response_cache_id_seq to agentos_app;
+grant select, insert, update, delete on schedules to harness_app;
+grant select, insert, update, delete on response_cache to harness_app;
+grant usage, select on sequence response_cache_id_seq to harness_app;
 
 alter table schedules enable row level security;
 alter table schedules force row level security;

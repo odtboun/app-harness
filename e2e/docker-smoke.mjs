@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { LeftspinClient } from "../packages/client-ts/dist/index.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const API = process.env.AGENTOS_API ?? "http://localhost:8080";
+const API = process.env.HARNESS_API ?? "http://localhost:8080";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let failures = 0;

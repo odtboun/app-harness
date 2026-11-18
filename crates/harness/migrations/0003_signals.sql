@@ -30,4 +30,4 @@ end;
 $$;
 
 revoke all on function claim_conversion_events(int) from public;
-grant execute on function claim_conversion_events(int) to agentos_app;
+grant execute on function claim_conversion_events(int) to harness_app;

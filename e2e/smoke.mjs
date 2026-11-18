@@ -2,11 +2,11 @@
 /**
  * Post-deploy smoke suite — run this against a deployed https URL, not localhost.
  *
- *   AGENTOS_API=https://api.example.com ADMIN_KEY=... node e2e/smoke.mjs
- *   AGENTOS_API=https://api.example.com ADMIN_KEY=... SMOKE_APP_KEY=pk_live_... node e2e/smoke.mjs
+ *   HARNESS_API=https://api.example.com ADMIN_KEY=... node e2e/smoke.mjs
+ *   HARNESS_API=https://api.example.com ADMIN_KEY=... SMOKE_APP_KEY=pk_live_... node e2e/smoke.mjs
  *
  * Env:
- *   AGENTOS_API       required. base URL of the deployment.
+ *   HARNESS_API       required. base URL of the deployment.
  *   ADMIN_KEY         required for the control-plane step; without it step 3 is skipped.
  *   SMOKE_APP_KEY     optional publishable key. When set, the data-plane checks (4-8) use
  *                     this app, not the one created in step 3 (needed if ADMIN_KEY is unset).
@@ -17,11 +17,11 @@
  */
 import tls from "node:tls";
 
-const API = (process.env.AGENTOS_API ?? "").replace(/\/+$/, "");
+const API = (process.env.HARNESS_API ?? "").replace(/\/+$/, "");
 const ADMIN_KEY = process.env.ADMIN_KEY ?? "";
 const APP_KEY = process.env.SMOKE_APP_KEY ?? "";
 if (!API) {
-  console.error("AGENTOS_API is required, e.g. AGENTOS_API=https://api.example.com");
+  console.error("HARNESS_API is required, e.g. HARNESS_API=https://api.example.com");
   process.exit(2);
 }
 
@@ -98,7 +98,7 @@ try {
   } else if (process.env.SMOKE_ALLOW_HTTP === "1") {
     console.log(`\x1b[33m•\x1b[0m tls: skipped (SMOKE_ALLOW_HTTP=1) — ${API} is not a deploy URL`);
   } else {
-    check("tls: AGENTOS_API must be https://", false, `${API} — set SMOKE_ALLOW_HTTP=1 only for a local run`);
+    check("tls: HARNESS_API must be https://", false, `${API} — set SMOKE_ALLOW_HTTP=1 only for a local run`);
   }
 
   // 3. control plane — an app can be created, read back, and it carries config_version

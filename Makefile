@@ -76,7 +76,7 @@ deploy-local: deploy-image
 
 test-swift:
 	@cd packages/client-swift && swift test
-	@echo "(live: AGENTOS_APP_KEY=pk_… swift test --filter LiveTests)"
+	@echo "(live: HARNESS_APP_KEY=pk_… swift test --filter LiveTests)"
 
 e2e-workbench:
 	@node e2e/workbench.mjs
@@ -84,9 +84,9 @@ e2e-workbench:
 e2e-stage0:
 	@node e2e/stage0.mjs
 
-# Against a deployed URL, not localhost: AGENTOS_API=https://… ADMIN_KEY=… make smoke
+# Against a deployed URL, not localhost: HARNESS_API=https://… ADMIN_KEY=… make smoke
 smoke:
-	@test -n "$$AGENTOS_API" || (echo "AGENTOS_API is required (the deployment base URL)" && exit 1)
+	@test -n "$$HARNESS_API" || (echo "HARNESS_API is required (the deployment base URL)" && exit 1)
 	@node e2e/smoke.mjs
 
 backup:
