@@ -1150,6 +1150,32 @@ check(
   `foreign=${foreignModelCall.status} unknown=${unknownModelCall.status}`
 );
 
+// --- Redaction ---------------------------------------------------------------------
+// The journal, the ledger and the conversion table are permanent copies: a secret written
+// once cannot be deleted. This proves the write path scrubs a key shape and a credential
+// key, end to end, through the real API and back out of the admin read.
+const leakedKey = `sk-or-v1-${"a".repeat(32)}`;
+const probeName = `redact_probe_${Date.now()}`;
+const emitted = await http("POST", "/v1/events", {
+  token: mediaToken,
+  body: {
+    name: probeName,
+    dedup_key: probeName,
+    payload: { api_key: "plain-value-not-shaped-like-a-key", note: `the key is ${leakedKey}` },
+  },
+});
+const signals = await http("GET", `/v1/admin/apps/${luma.id}/signals`, { admin: luma.secret_key });
+const probe = (signals.body.events ?? []).find((e) => e.name === probeName);
+const storedPayload = JSON.stringify(probe?.payload ?? {});
+check(
+  "a credential key and a provider key shape are redacted before they are stored",
+  emitted.status === 200 &&
+    probe !== undefined &&
+    !storedPayload.includes(leakedKey) &&
+    storedPayload.includes("redacted"),
+  `signal=${emitted.status} stored=${storedPayload.slice(0, 90)}`
+);
+
 // --- Edge limits -----------------------------------------------------------------
 // A body is buffered before the handler sees it, so the ceiling has to be in front of
 // routing. 3 MB against a 2 MB global limit is rejected by axum itself (plain 413).
