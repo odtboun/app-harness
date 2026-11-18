@@ -1158,9 +1158,11 @@ check(
 let oversizedStatus = 0;
 let oversizedRejected = false;
 try {
+  // authenticated on purpose: an anonymous request is refused by auth before the body
+  // is ever extracted, so it would never exercise the ceiling
   const oversized = await fetch(`${API}/v1/runs`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", authorization: `Bearer ${mediaToken}` },
     body: JSON.stringify({ workflow: "chat", input: { message: "x".repeat(3 * 1024 * 1024) } }),
   });
   oversizedStatus = oversized.status;
