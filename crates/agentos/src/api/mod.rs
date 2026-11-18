@@ -109,11 +109,24 @@ pub fn router(state: AppState) -> Router {
 /// Build the shared runtime state (pool, providers, blob store).
 pub async fn bootstrap(cfg: Config) -> anyhow::Result<AppState> {
     let pool = crate::db::connect(&cfg.database_url).await?;
-    let llm: std::sync::Arc<dyn crate::providers::llm::Llm> = if cfg.llm_is_live() {
+    let primary: std::sync::Arc<dyn crate::providers::llm::Llm> = if cfg.llm_is_live() {
         std::sync::Arc::new(crate::providers::llm::OpenRouter::new(cfg.clone()))
     } else {
         std::sync::Arc::new(crate::providers::llm::MockLlm::new(cfg.clone()))
     };
+    // The fallback is the same provider on a different model: a slug-level failover is
+    // the common case (one model rate-limited, its neighbour not).
+    let fallback = cfg.llm.fallback_model.as_ref().map(|_| primary.clone());
+    let llm: std::sync::Arc<dyn crate::providers::llm::Llm> =
+        std::sync::Arc::new(crate::providers::resilience::ResilientLlm::new(
+            primary,
+            fallback,
+            cfg.llm.fallback_model.clone(),
+            crate::providers::resilience::BreakerConfig {
+                failures: cfg.llm.breaker_failures,
+                cooldown: std::time::Duration::from_secs(cfg.llm.breaker_cooldown_secs),
+            },
+        ));
     let media: std::sync::Arc<dyn crate::providers::media::Media> = if cfg.media_is_live() {
         std::sync::Arc::new(crate::providers::media::Fal::new(cfg.clone()))
     } else {

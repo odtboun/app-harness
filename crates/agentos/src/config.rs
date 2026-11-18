@@ -46,6 +46,11 @@ pub struct LlmConfig {
     pub cheap_model: String,
     pub price_in_micros_per_mtok: i64,
     pub price_out_micros_per_mtok: i64,
+    /// Second model tried once when the first fails before streaming (a 429, a 502).
+    pub fallback_model: Option<String>,
+    /// Consecutive failures that open the breaker; 0 disables it.
+    pub breaker_failures: u32,
+    pub breaker_cooldown_secs: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +155,12 @@ impl Config {
                 price_out_micros_per_mtok: var("LLM_PRICE_OUT_MICROS_PER_MTOK", "1250000")
                     .parse()
                     .unwrap_or(1_250_000),
+                fallback_model: match var("LLM_FALLBACK_MODEL", "") {
+                    v if v.trim().is_empty() => None,
+                    v => Some(v),
+                },
+                breaker_failures: var("LLM_BREAKER_FAILURES", "5").parse().unwrap_or(5),
+                breaker_cooldown_secs: var("LLM_BREAKER_COOLDOWN_SECS", "30").parse().unwrap_or(30),
             },
             media: MediaConfig {
                 provider: media_provider,
@@ -248,6 +259,9 @@ pub fn test_config() -> Config {
             cheap_model: "mock".into(),
             price_in_micros_per_mtok: 250_000,
             price_out_micros_per_mtok: 1_250_000,
+            fallback_model: None,
+            breaker_failures: 5,
+            breaker_cooldown_secs: 30,
         },
         media: MediaConfig {
             provider: "mock".into(),
