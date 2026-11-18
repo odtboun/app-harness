@@ -4,6 +4,7 @@ pub mod auth;
 pub mod blobs;
 pub mod config;
 pub mod db;
+pub mod deploy;
 pub mod engine;
 pub mod error;
 pub mod prompt;

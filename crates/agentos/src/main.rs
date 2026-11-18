@@ -66,6 +66,23 @@ enum Command {
         #[command(flatten)]
         args: agentos::workbench::LedgerArgs,
     },
+    /// Ship this tree to a host and bootstrap it: Docker, Caddy, TLS, health check
+    Deploy {
+        /// e.g. root@203.0.113.9
+        #[arg(long)]
+        host: String,
+        /// the hostname whose DNS A record already points at --host
+        #[arg(long)]
+        domain: String,
+        /// Let's Encrypt contact address
+        #[arg(long)]
+        email: Option<String>,
+        #[arg(long, default_value = "/opt/leftspin")]
+        remote_path: String,
+        /// Print the commands instead of running them
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Rotate the deployment's own secrets (JWT, artifact signing, admin key, db password)
     Secrets {
         #[command(subcommand)]
@@ -104,6 +121,22 @@ async fn main() -> anyhow::Result<()> {
 
     let api = cli.api.clone();
     match cli.command {
+        Command::Deploy {
+            host,
+            domain,
+            email,
+            remote_path,
+            dry_run,
+        } => {
+            agentos::deploy::deploy(agentos::deploy::DeployArgs {
+                host,
+                domain,
+                email,
+                remote_path,
+                dry_run,
+            })
+            .await?;
+        }
         Command::Secrets { cmd } => match cmd {
             SecretsCmd::Rotate {
                 file,

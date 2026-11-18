@@ -26,6 +26,15 @@ docker compose version >/dev/null 2>&1 || {
   echo "docker compose plugin missing"; exit 1
 }
 
+if [[ ! -f .env && -f .env.deploy ]]; then
+  echo "▸ using .env.deploy (provider settings shipped by 'leftspin deploy')"
+  cp .env.deploy .env
+  chmod 600 .env
+  # the domain is authoritative on the host, whatever the file said
+  sed -i "s|^DOMAIN=.*|DOMAIN=$DOMAIN|" .env
+  grep -q "^DOMAIN=" .env || echo "DOMAIN=$DOMAIN" >> .env
+fi
+
 if [[ ! -f .env ]]; then
   echo "▸ writing .env"
   rand() { head -c 48 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 40; }
