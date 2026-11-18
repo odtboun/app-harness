@@ -3,7 +3,7 @@
 node_modules/
 .build/
 .swiftpm/
-packages/sdk/dist/
+packages/client-ts/dist/
 apps/demo-mobile/.expo/
 apps/demo-mobile/dist/
 

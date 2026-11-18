@@ -12,7 +12,7 @@ import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AgentOS } from "../packages/sdk/dist/index.js";
+import { LeftspinClient } from "../packages/client-ts/dist/index.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const API = process.env.AGENTOS_API ?? "http://localhost:8080";
@@ -40,7 +40,7 @@ execSync(`docker compose exec -T api cat /app/.data/demo-apps.json > ${path.join
 });
 const apps = JSON.parse(fs.readFileSync(path.join(ROOT, ".data/demo-apps-docker.json"), "utf8"));
 const luma = apps.apps.find((a) => a.slug === "luma-studio");
-const api = new AgentOS({ baseUrl: API, appKey: luma.app_key });
+const api = new LeftspinClient({ baseUrl: API, appKey: luma.app_key });
 
 const health = await (await fetch(`${API}/v1/health`)).json();
 check("containerised api is healthy", health.ok && health.db);

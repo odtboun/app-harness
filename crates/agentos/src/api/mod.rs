@@ -30,7 +30,7 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/v1/health", get(health))
-        .route("/v1/runtime/version", get(version))
+        .route("/v1/harness/version", get(version))
         .route("/v1/session", post(session::create))
         // Uploads are JSON base64 (no multipart feature), so the body limit has to be
         // raised for this route only: 20 MB of bytes is ~27 MB of base64.
@@ -145,7 +145,7 @@ pub async fn bootstrap(cfg: Config) -> anyhow::Result<AppState> {
 
 async fn version() -> axum::Json<serde_json::Value> {
     axum::Json(json!({
-        "name": "leftspin-app-harness",
+        "name": "app-harness",
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }

@@ -46,7 +46,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: |
-            packages/sdk/package-lock.json
+            packages/client-ts/package-lock.json
             apps/demo-mobile/package-lock.json
 
       - name: rustfmt
@@ -61,8 +61,8 @@ jobs:
 
       - name: sdk + app typecheck
         run: |
-          npm --prefix packages/sdk ci --no-audit --no-fund
-          npm --prefix packages/sdk run build
+          npm --prefix packages/client-ts ci --no-audit --no-fund
+          npm --prefix packages/client-ts run build
           npm --prefix apps/demo-mobile ci --no-audit --no-fund
           (cd apps/demo-mobile && npx tsc --noEmit)
 
@@ -96,7 +96,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: |
-            packages/sdk/package-lock.json
+            packages/client-ts/package-lock.json
             apps/demo-mobile/package-lock.json
 
       # S3 is exercised for real, against the same AWS emulator the compose path uses

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * AgentOS acceptance suite — the ship gate from docs/MVP_SCOPE.md.
+ * App Harness acceptance suite — the ship gate from docs/MVP_SCOPE.md.
  *
  * Each scenario is a claim the platform makes to a customer, executed against a
  * real stack (Postgres + S3 + API + worker). The durability scenario kills the
@@ -12,7 +12,7 @@ import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AgentOS } from "../packages/sdk/dist/index.js";
+import { LeftspinClient } from "../packages/client-ts/dist/index.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const API = process.env.AGENTOS_API ?? "http://localhost:8080";
@@ -87,13 +87,13 @@ async function stopWorker() {
   worker = null;
 }
 
-const api = new AgentOS({ baseUrl: API, appKey: luma.app_key });
+const api = new LeftspinClient({ baseUrl: API, appKey: luma.app_key });
 const stamp = Date.now().toString(36);
 const userA = `e2e-a-${stamp}`;
 const userB = `e2e-b-${stamp}`;
 
 async function main() {
-  console.log(`\nAgentOS acceptance — ${API}  (app: ${luma.name})\n`);
+  console.log(`\nApp Harness acceptance — ${API}  (app: ${luma.name})\n`);
 
   // stop any worker started by scripts/dev.sh so we control the crash window,
   // then run our own (with a short lease) for the rest of the suite

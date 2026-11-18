@@ -3,5 +3,5 @@ target/
 **/.data/
 .git/
 **/.expo/
-packages/sdk/dist/
+packages/client-ts/dist/
 *.log
