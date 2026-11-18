@@ -182,7 +182,7 @@ mod tests {
     /// caller then hands the vendor the runtime's own signed artifact URL.
     #[tokio::test]
     async fn a_filesystem_store_cannot_presign() {
-        let dir = std::env::temp_dir().join(format!("agentos-blobs-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("harness-blobs-{}", uuid::Uuid::new_v4()));
         let store = FsStore::new(dir).expect("fs store");
         assert_eq!(store.backend(), "filesystem");
         assert!(store

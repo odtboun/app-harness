@@ -8,7 +8,7 @@
 #
 # Host ports are offset from the native sandbox (5433 for Postgres) so both can
 # run at the same time.
-name: agentos
+name: app-harness
 
 services:
   postgres:
@@ -16,13 +16,13 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: agentos
+      POSTGRES_DB: app_harness
     ports:
       - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d agentos"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d app_harness"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -52,8 +52,8 @@ services:
     command:
       - >
         for i in $$(seq 1 60); do
-          aws --endpoint-url http://floci:4566 s3api head-bucket --bucket agentos-artifacts 2>/dev/null && exit 0;
-          aws --endpoint-url http://floci:4566 s3 mb s3://agentos-artifacts 2>/dev/null && echo "bucket ready" && exit 0;
+          aws --endpoint-url http://floci:4566 s3api head-bucket --bucket app-harness-artifacts 2>/dev/null && exit 0;
+          aws --endpoint-url http://floci:4566 s3 mb s3://app-harness-artifacts 2>/dev/null && echo "bucket ready" && exit 0;
           sleep 1;
         done; echo "floci did not become ready" >&2; exit 1
     depends_on:
@@ -64,9 +64,9 @@ services:
     build: .
     command: ["/bin/sh", "-c", "harness migrate && harness seed"]
     environment:
-      DATABASE_ADMIN_URL: postgres://postgres:postgres@postgres:5432/agentos
-      DATABASE_URL: postgres://agentos_app:agentos_app@postgres:5432/agentos
-      AGENTOS_DATA_DIR: /app/.data
+      DATABASE_ADMIN_URL: postgres://postgres:postgres@postgres:5432/app_harness
+      DATABASE_URL: postgres://harness_app:harness_app@postgres:5432/app_harness
+      HARNESS_DATA_DIR: /app/.data
       PUBLIC_BASE_URL: http://localhost:8080
     volumes:
       - appdata:/app/.data
@@ -78,14 +78,14 @@ services:
     build: .
     command: ["harness", "serve"]
     environment:
-      DATABASE_URL: postgres://agentos_app:agentos_app@postgres:5432/agentos
+      DATABASE_URL: postgres://harness_app:harness_app@postgres:5432/app_harness
       BIND_ADDR: 0.0.0.0:8080
       PUBLIC_BASE_URL: http://localhost:8080
       JWT_SECRET: dev-only-jwt-secret-change-me
       ADMIN_KEY: agnt_admin_dev_key
       ARTIFACT_SIGNING_SECRET: dev-only-artifact-secret
       S3_ENDPOINT: http://floci:4566
-      S3_BUCKET: agentos-artifacts
+      S3_BUCKET: app-harness-artifacts
       S3_ACCESS_KEY: test
       S3_SECRET_KEY: test
       S3_REGION: us-east-1
@@ -93,7 +93,7 @@ services:
       MEDIA_PROVIDER: ${MEDIA_PROVIDER:-mock}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       FAL_KEY: ${FAL_KEY:-}
-      AGENTOS_DATA_DIR: /app/.data
+      HARNESS_DATA_DIR: /app/.data
     ports:
       - "8080:8080"
     volumes:
@@ -111,12 +111,12 @@ services:
     healthcheck:
       disable: true
     environment:
-      DATABASE_URL: postgres://agentos_app:agentos_app@postgres:5432/agentos
+      DATABASE_URL: postgres://harness_app:harness_app@postgres:5432/app_harness
       JWT_SECRET: dev-only-jwt-secret-change-me
       LEASE_SECONDS: "20"
       WORKER_CONCURRENCY: "4"
       S3_ENDPOINT: http://floci:4566
-      S3_BUCKET: agentos-artifacts
+      S3_BUCKET: app-harness-artifacts
       S3_ACCESS_KEY: test
       S3_SECRET_KEY: test
       S3_REGION: us-east-1
@@ -125,7 +125,7 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       FAL_KEY: ${FAL_KEY:-}
       SIGNAL_WEBHOOK_URL: http://sink:8099/events
-      AGENTOS_DATA_DIR: /app/.data
+      HARNESS_DATA_DIR: /app/.data
     volumes:
       - appdata:/app/.data
     depends_on:

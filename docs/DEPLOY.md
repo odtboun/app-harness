@@ -27,7 +27,7 @@ machine; the container generates its own on first boot. Provider keys can ride i
 Then prove it, from anywhere:
 
 ```bash
-AGENTOS_API=https://api.example.com ADMIN_KEY=adm_… make smoke
+HARNESS_API=https://api.example.com ADMIN_KEY=adm_… make smoke
 ```
 
 `--dry-run` prints the exact `ssh`/`rsync` commands. The ssh hop is the one step that cannot be
@@ -135,7 +135,7 @@ streaming is broken through that host, the run is not. Use polling (`?after=`) u
 
 1. Generates JWT/admin/artifact secrets and both database passwords into `/data/secrets.env`.
 2. `initdb` on first boot, starts Postgres, creates the database.
-3. Runs `harness migrate` as the superuser, then rotates the `agentos_app` role's password to the
+3. Runs `harness migrate` as the superuser, then rotates the `harness_app` role's password to the
    generated one — the migration's built-in development password never survives a real deploy.
 4. Starts `harness serve --with-worker`: API, durable worker, and the schedule ticker in one process.
 
@@ -163,7 +163,7 @@ docker compose -f compose.prod.yaml restart leftspin
 ```
 
 `--keep-admin` leaves `ADMIN_KEY` alone (rotating the key you are using mid-incident is a
-lockout); `--rotate-db` also changes the `agentos_app` password with `ALTER ROLE` and rewrites
+lockout); `--rotate-db` also changes the `harness_app` password with `ALTER ROLE` and rewrites
 `DATABASE_URL`, which needs `DATABASE_ADMIN_URL` inside the container. The file is replaced
 atomically at mode 0600 and keys the tool does not own are preserved.
 

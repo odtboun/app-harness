@@ -1,4 +1,4 @@
--- AgentOS MVP schema
+-- App Harness MVP schema
 -- Multi-tenant, per-user partitioned, journaled runtime.
 create extension if not exists pgcrypto;
 

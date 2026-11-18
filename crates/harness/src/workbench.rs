@@ -55,39 +55,39 @@ pub enum AppsCmd {
     },
     /// Show an app's config
     Show {
-        #[arg(long, env = "AGENTOS_APP")]
+        #[arg(long, env = "HARNESS_APP")]
         app: String,
-        #[arg(long, env = "AGENTOS_SECRET_KEY")]
+        #[arg(long, env = "HARNESS_SECRET_KEY")]
         secret_key: String,
     },
     /// Merge a JSON object into an app's config (prompts, limits, routing, plan)
     Config {
-        #[arg(long, env = "AGENTOS_APP")]
+        #[arg(long, env = "HARNESS_APP")]
         app: String,
-        #[arg(long, env = "AGENTOS_SECRET_KEY")]
+        #[arg(long, env = "HARNESS_SECRET_KEY")]
         secret_key: String,
         #[arg(long)]
         json: String,
     },
     /// Rotate both keys; every live session token is revoked
     Rotate {
-        #[arg(long, env = "AGENTOS_APP")]
+        #[arg(long, env = "HARNESS_APP")]
         app: String,
-        #[arg(long, env = "AGENTOS_SECRET_KEY")]
+        #[arg(long, env = "HARNESS_SECRET_KEY")]
         secret_key: String,
     },
     /// Runs, spend, protected users, outbox status
     Overview {
-        #[arg(long, env = "AGENTOS_APP")]
+        #[arg(long, env = "HARNESS_APP")]
         app: String,
-        #[arg(long, env = "AGENTOS_SECRET_KEY")]
+        #[arg(long, env = "HARNESS_SECRET_KEY")]
         secret_key: String,
     },
     /// Conversion events and their delivery status
     Signals {
-        #[arg(long, env = "AGENTOS_APP")]
+        #[arg(long, env = "HARNESS_APP")]
         app: String,
-        #[arg(long, env = "AGENTOS_SECRET_KEY")]
+        #[arg(long, env = "HARNESS_SECRET_KEY")]
         secret_key: String,
     },
 }
@@ -157,9 +157,9 @@ LEFTSPIN_PUBLISHABLE_KEY = {pk}
 
 #[derive(clap::Args)]
 pub struct RunsArgs {
-    #[arg(long, env = "AGENTOS_APP")]
+    #[arg(long, env = "HARNESS_APP")]
     pub app: Option<String>,
-    #[arg(long, env = "AGENTOS_SECRET_KEY")]
+    #[arg(long, env = "HARNESS_SECRET_KEY")]
     pub secret_key: Option<String>,
     #[arg(long)]
     pub status: Option<String>,
@@ -172,9 +172,9 @@ pub enum RunsCmd {
     /// Follow one run's journal in a terminal (polls the control API)
     Tail {
         run_id: String,
-        #[arg(long, env = "AGENTOS_APP")]
+        #[arg(long, env = "HARNESS_APP")]
         app: Option<String>,
-        #[arg(long, env = "AGENTOS_SECRET_KEY")]
+        #[arg(long, env = "HARNESS_SECRET_KEY")]
         secret_key: Option<String>,
         #[arg(long, default_value_t = 0)]
         after: i32,
@@ -182,9 +182,9 @@ pub enum RunsCmd {
     /// Re-execute a run: journal-replay by default, `--fresh` to run the workflow again
     Replay {
         run_id: String,
-        #[arg(long, env = "AGENTOS_APP")]
+        #[arg(long, env = "HARNESS_APP")]
         app: Option<String>,
-        #[arg(long, env = "AGENTOS_SECRET_KEY")]
+        #[arg(long, env = "HARNESS_SECRET_KEY")]
         secret_key: Option<String>,
         /// ignore the journal and re-run every step
         #[arg(long)]
@@ -197,9 +197,9 @@ pub enum RunsCmd {
 
 #[derive(clap::Args)]
 pub struct LedgerArgs {
-    #[arg(long, env = "AGENTOS_APP")]
+    #[arg(long, env = "HARNESS_APP")]
     pub app: String,
-    #[arg(long, env = "AGENTOS_SECRET_KEY")]
+    #[arg(long, env = "HARNESS_SECRET_KEY")]
     pub secret_key: String,
     #[arg(long, default_value_t = 50)]
     pub limit: i64,
@@ -297,9 +297,9 @@ pub async fn runs(args: RunsArgs, cmd: Option<RunsCmd>, api: &str) -> anyhow::Re
         None => {
             let app = args
                 .app
-                .ok_or_else(|| anyhow::anyhow!("--app is required (or AGENTOS_APP)"))?;
+                .ok_or_else(|| anyhow::anyhow!("--app is required (or HARNESS_APP)"))?;
             let secret = args.secret_key.ok_or_else(|| {
-                anyhow::anyhow!("--secret-key is required (or AGENTOS_SECRET_KEY)")
+                anyhow::anyhow!("--secret-key is required (or HARNESS_SECRET_KEY)")
             })?;
             let mut url = format!("{base}/v1/admin/apps/{app}/runs?limit={}", args.limit);
             if let Some(status) = args.status {
@@ -314,9 +314,9 @@ pub async fn runs(args: RunsArgs, cmd: Option<RunsCmd>, api: &str) -> anyhow::Re
             secret_key,
             after,
         }) => {
-            let app = app.ok_or_else(|| anyhow::anyhow!("--app is required (or AGENTOS_APP)"))?;
+            let app = app.ok_or_else(|| anyhow::anyhow!("--app is required (or HARNESS_APP)"))?;
             let secret = secret_key.ok_or_else(|| {
-                anyhow::anyhow!("--secret-key is required (or AGENTOS_SECRET_KEY)")
+                anyhow::anyhow!("--secret-key is required (or HARNESS_SECRET_KEY)")
             })?;
             tail(&base, &app, &secret, &run_id, after).await?;
         }
@@ -327,9 +327,9 @@ pub async fn runs(args: RunsArgs, cmd: Option<RunsCmd>, api: &str) -> anyhow::Re
             fresh,
             no_tail,
         }) => {
-            let app = app.ok_or_else(|| anyhow::anyhow!("--app is required (or AGENTOS_APP)"))?;
+            let app = app.ok_or_else(|| anyhow::anyhow!("--app is required (or HARNESS_APP)"))?;
             let secret = secret_key.ok_or_else(|| {
-                anyhow::anyhow!("--secret-key is required (or AGENTOS_SECRET_KEY)")
+                anyhow::anyhow!("--secret-key is required (or HARNESS_SECRET_KEY)")
             })?;
             let out = call(
                 "POST",

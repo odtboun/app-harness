@@ -1,16 +1,16 @@
 import XCTest
 @testable import LeftspinClient
 
-/// Integration tests against a running sandbox. Skipped unless AGENTOS_APP_KEY is set:
+/// Integration tests against a running sandbox. Skipped unless HARNESS_APP_KEY is set:
 ///
-///   AGENTOS_APP_KEY=$(python3 -c "import json;print(json.load(open('.data/demo-apps.json'))['apps'][0]['app_key'])") \
+///   HARNESS_APP_KEY=$(python3 -c "import json;print(json.load(open('.data/demo-apps.json'))['apps'][0]['app_key'])") \
 ///     swift test --filter LiveTests
 final class LiveTests: XCTestCase {
     private func client() throws -> LeftspinClient {
-        guard let key = ProcessInfo.processInfo.environment["AGENTOS_APP_KEY"], !key.isEmpty else {
-            throw XCTSkip("set AGENTOS_APP_KEY to run live tests")
+        guard let key = ProcessInfo.processInfo.environment["HARNESS_APP_KEY"], !key.isEmpty else {
+            throw XCTSkip("set HARNESS_APP_KEY to run live tests")
         }
-        let url = URL(string: ProcessInfo.processInfo.environment["AGENTOS_URL"] ?? "http://localhost:8080")!
+        let url = URL(string: ProcessInfo.processInfo.environment["HARNESS_URL"] ?? "http://localhost:8080")!
         return LeftspinClient(baseURL: url, appKey: key)
     }
 

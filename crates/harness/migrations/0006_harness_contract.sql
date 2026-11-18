@@ -49,4 +49,4 @@ create policy app_contexts_scope on app_contexts
   using (app_id = nullif(current_setting('app.app_id', true), '')::uuid)
   with check (app_id = nullif(current_setting('app.app_id', true), '')::uuid);
 
-grant select, insert, update on app_contexts to agentos_app;
+grant select, insert, update on app_contexts to harness_app;

@@ -80,7 +80,7 @@ This is not decoration; each one is a specific line of code you can point at.
    unset scope matches nothing (default deny).
 4. `app.scope = 'app'` is used only by the trusted worker and app-level admin queries; it can
    still never cross `app_id`.
-5. The runtime role `agentos_app` is `NOSUPERUSER NOBYPASSRLS`. Superusers bypass RLS, so this is
+5. The runtime role `harness_app` is `NOSUPERUSER NOBYPASSRLS`. Superusers bypass RLS, so this is
    load-bearing for the guarantee.
 6. The ledger is append-only at the database level (trigger) and hash-chained per app.
 

@@ -74,7 +74,7 @@ end;
 $$;
 
 revoke all on function claim_run(text, int) from public;
-grant execute on function claim_run(text, int) to agentos_app;
+grant execute on function claim_run(text, int) to harness_app;
 
 -- The dispatcher scans exactly this predicate; the existing index stops at
 -- (status, wake_at, created_at), which is enough at our size.

@@ -44,7 +44,7 @@ app reads notifications from the inbox. Direct APNs is stage 2.
 
 ```bash
 swift test                                              # 6 unit tests, no network
-AGENTOS_APP_KEY=pk_test_… swift test --filter LiveTests  # against a running sandbox
+HARNESS_APP_KEY=pk_test_… swift test --filter LiveTests  # against a running sandbox
 ```
 
 The live tests exercise the real path: streaming tokens, text equality with the journaled output,

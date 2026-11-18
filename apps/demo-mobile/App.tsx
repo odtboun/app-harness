@@ -19,7 +19,7 @@ import * as Notifications from "expo-notifications";
 import { LeftspinClient, Session } from "leftspin-client";
 
 // ── config ────────────────────────────────────────────────────────────────────
-const API_URL = process.env.EXPO_PUBLIC_AGENTOS_URL ?? "http://localhost:8080";
+const API_URL = process.env.EXPO_PUBLIC_HARNESS_URL ?? "http://localhost:8080";
 
 type DemoApp = { slug: string; name: string; key: string; accent: string; blurb: string };
 
@@ -152,7 +152,7 @@ export default function App() {
       <SafeAreaView style={styles.safe}>
         <StatusBar style="light" />
         <ScrollView contentContainerStyle={styles.connectWrap}>
-          <Text style={styles.brand}>agentos</Text>
+          <Text style={styles.brand}>leftspin</Text>
           <Text style={styles.tagline}>
             The runtime your AI app would have built anyway — durable jobs, per-user isolation,
             keys kept off the device.

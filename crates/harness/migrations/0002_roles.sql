@@ -2,14 +2,14 @@
 -- enforced (superusers bypass RLS). Migrations/seeding use the admin URL.
 do $$
 begin
-  if not exists (select 1 from pg_roles where rolname = 'agentos_app') then
-    create role agentos_app login password 'agentos_app' nosuperuser nobypassrls;
+  if not exists (select 1 from pg_roles where rolname = 'harness_app') then
+    create role harness_app login password 'harness_app' nosuperuser nobypassrls;
   end if;
 end $$;
 
-grant usage on schema public to agentos_app;
-grant select, insert, update, delete on all tables in schema public to agentos_app;
-grant usage, select on all sequences in schema public to agentos_app;
+grant usage on schema public to harness_app;
+grant select, insert, update, delete on all tables in schema public to harness_app;
+grant usage, select on all sequences in schema public to harness_app;
 
 -- Dispatcher: the only cross-tenant read/write in the system. It exists so a
 -- worker can pick up the next due run without holding a tenant scope before it
@@ -55,4 +55,4 @@ end;
 $$;
 
 revoke all on function claim_run(text, int) from public;
-grant execute on function claim_run(text, int) to agentos_app;
+grant execute on function claim_run(text, int) to harness_app;

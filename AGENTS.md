@@ -1,6 +1,6 @@
 # AGENTS.md — read this before changing anything
 
-You are working in the **Leftspin App Harness** (repo/crate name: `agentos`, binary `harness`): the
+You are working in the **Leftspin App Harness** (crate `harness`, binary `harness`): the
 self-hostable service behind mobile apps with AI features. It replaces the app's AI backend — model keys
 never reach the device, multi-step jobs survive app-close and deploys, every user is isolated, every
 action is auditable. This repo *is* the App Harness; the embedded library and its `leftspin` CLI are the
@@ -16,11 +16,14 @@ Rust service + Postgres + S3-compatible storage. TypeScript SDK, Swift package, 
    exchanges it for a short-lived JWT. If you are about to hardcode anything starting with `sk_`, stop.
 2. **Never modify the app's UI or business logic** when migrating. The change is one service call.
    Show the diff and get approval before applying it.
-3. **Never hand-edit `crates/agentos/migrations/*.sql` after they have run somewhere.** Add a new
-   numbered file; the migrator replays all of them.
+3. **Migrations replay on every boot — there is no applied-migrations table** (`db.rs` keeps an
+   explicit list). So every file must be idempotent, and a change that must reach a database which
+   already ran the file belongs *in* that file (a grant, a rename), not in a new one that runs beside a
+   stale copy. Put genuinely new schema in a new numbered file, and add it to the list in `db.rs` —
+   forgetting that line looks like success.
 4. **Any query touching tenant data must run inside a scoped transaction** (`db::begin(pool, &tenant)`).
    RLS silently returns zero rows outside it — this bug has shipped four times in this repo.
-5. **Do not weaken the isolation walls**: the App Harness connects as the non-superuser `agentos_app` role,
+5. **Do not weaken the isolation walls**: the App Harness connects as the non-superuser `harness_app` role,
    and migrations/seed use `DATABASE_ADMIN_URL`. Keep it that way.
 6. **Don't invent capabilities.** See "Known gaps" below before promising anything to a user.
 
@@ -48,7 +51,7 @@ for try await event in try await client.chat("hello") { print(event.delta ?? "")
 Details, including the ATS note for non-localhost URLs: `docs/IOS_CLIENT.md`.
 
 The operator binary is `harness` (`harness serve|worker|migrate|seed|doctor`). The crate, the Postgres
-database, the `agentos_app` role and the `agentos-artifacts` bucket keep their names on purpose — see
+database, the `harness_app` role and the `app-harness-artifacts` bucket keep their names on purpose — see
 "Internal naming debt" in `README.md`.
 
 ## Create an app on a deployment

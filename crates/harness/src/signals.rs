@@ -284,7 +284,7 @@ pub async fn delivery_loop(state: AppState) {
             let raw = body.to_string();
             let mut req = client
                 .post(&webhook)
-                .header("x-agentos-event-id", &dedup_key)
+                .header("x-harness-event-id", &dedup_key)
                 .header("content-type", "application/json")
                 .body(raw.clone());
             if let Some(secret) = &secret {

@@ -4,7 +4,7 @@ use std::env;
 pub struct Config {
     /// `dev` (default) or `production`. Production refuses dev defaults.
     pub env_name: String,
-    /// Password to set on the non-superuser `agentos_app` role at migrate time.
+    /// Password to set on the non-superuser `harness_app` role at migrate time.
     /// The migration creates it with a known development password; production must override it.
     pub app_db_password: Option<String>,
     pub database_url: String,
@@ -128,7 +128,7 @@ impl Config {
         Self {
             env_name: var("APP_ENV", "dev"),
             app_db_password: env::var("APP_DB_PASSWORD").ok().filter(|v| !v.is_empty()),
-            database_url: var("DATABASE_URL", "postgres://localhost:5432/agentos"),
+            database_url: var("DATABASE_URL", "postgres://localhost:5432/app_harness"),
             bind_addr: var("BIND_ADDR", "0.0.0.0:8080"),
             public_base_url: var("PUBLIC_BASE_URL", "http://localhost:8080"),
             jwt_secret: var("JWT_SECRET", "dev-only-jwt-secret-change-me"),
@@ -205,7 +205,7 @@ impl Config {
             s3: S3Config {
                 endpoint: s3_endpoint,
                 public_endpoint: s3_public_endpoint,
-                bucket: var("S3_BUCKET", "agentos-artifacts"),
+                bucket: var("S3_BUCKET", "app-harness-artifacts"),
                 access_key: var("S3_ACCESS_KEY", "minioadmin"),
                 secret_key: var("S3_SECRET_KEY", "minioadmin"),
                 region: var("S3_REGION", "us-east-1"),
@@ -219,7 +219,7 @@ impl Config {
                 provider: var("PUSH_PROVIDER", "log"),
                 expo_url: var("EXPO_PUSH_URL", "https://exp.host/--/api/v2/push/send"),
             },
-            data_dir: var("AGENTOS_DATA_DIR", "./.data"),
+            data_dir: var("HARNESS_DATA_DIR", "./.data"),
         }
     }
 
@@ -239,7 +239,7 @@ pub fn test_config() -> Config {
     Config {
         env_name: "dev".into(),
         app_db_password: None,
-        database_url: "postgres://localhost/agentos".into(),
+        database_url: "postgres://localhost/app_harness".into(),
         bind_addr: "127.0.0.1:0".into(),
         public_base_url: "http://localhost:8080".into(),
         jwt_secret: "test".into(),

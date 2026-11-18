@@ -20,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const API = process.env.AGENTOS_API ?? "http://localhost:8080";
+const API = process.env.HARNESS_API ?? "http://localhost:8080";
 const SINK_FILE = path.join(ROOT, ".data", "sink-events.jsonl");
 const BIN = path.join(ROOT, "target", "debug", "harness");
 
@@ -594,7 +594,7 @@ check(
 // provider is the mock, which understands clips, so the whole path runs here. The
 // rejection branch — no understanding model and no `media.frame_extractor` — is a 422 at
 // creation whose message names `FAL_VIDEO_UNDERSTANDING_MODEL`; that branch is asserted in
-// crates/agentos/src/api/runs.rs, because it takes a provider *without* the capability.
+// crates/harness/src/api/runs.rs, because it takes a provider *without* the capability.
 const videoAttachment = await attachment(mediaToken, {
   // An ftyp/isom box header is enough: no decoder sits on either side of the contract
   // (§11), so a "real" mp4 would prove nothing extra. The duration is declared, the way a
@@ -1094,7 +1094,7 @@ const unavailablePatch = await http("PATCH", `/v1/admin/apps/${luma.id}`, {
           model: "fal-ai/whisper",
           endpoint: "https://queue.fal.run/fal-ai/whisper",
           transport: "queue",
-          auth: { header: "Authorization", scheme: "Key", env: "AGENTOS_SUITE_UNSET_KEY" },
+          auth: { header: "Authorization", scheme: "Key", env: "HARNESS_SUITE_UNSET_KEY" },
           fields: { audio_url: "audio_url" },
           result_paths: ["text"],
           unit: "minute",
@@ -1111,7 +1111,7 @@ check(
   unavailablePatch.status === 200 &&
     Boolean(unavailableRow) &&
     (unavailableRow.available === true ||
-      (unavailableRow.available === false && /AGENTOS_SUITE_UNSET_KEY/.test(String(unavailableRow.reason)))) &&
+      (unavailableRow.available === false && /HARNESS_SUITE_UNSET_KEY/.test(String(unavailableRow.reason)))) &&
     String(unavailableRow?.reason ?? "").length < 200 &&
     !/Key [A-Za-z0-9]{8}/.test(JSON.stringify(unavailableRow)) &&
     (unavailableTable.body.models ?? []).some((row) => row.capability === "image"),

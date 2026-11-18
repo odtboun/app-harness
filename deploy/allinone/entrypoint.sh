@@ -55,10 +55,10 @@ su postgres -c "psql -tAc \"select 1 from pg_database where datname='$DB_NAME'\"
   || su postgres -c "createdb $DB_NAME"
 su postgres -c "psql -q -c \"alter user postgres with password '$POSTGRES_PASSWORD'\""
 
-DATABASE_URL="postgres://agentos_app:${APP_DB_PASSWORD}@127.0.0.1:5432/${DB_NAME}"
+DATABASE_URL="postgres://harness_app:${APP_DB_PASSWORD}@127.0.0.1:5432/${DB_NAME}"
 DATABASE_ADMIN_URL="postgres://postgres:${POSTGRES_PASSWORD}@127.0.0.1:5432/${DB_NAME}"
 export DATABASE_URL DATABASE_ADMIN_URL
-export AGENTOS_DATA_DIR="${AGENTOS_DATA_DIR:-/data}"
+export HARNESS_DATA_DIR="${HARNESS_DATA_DIR:-/data}"
 
 # A public URL is required for absolute stream/artifact URLs. Without one we run in
 # dev mode so `docker run -p 8080:8080` works immediately; a deployed box must set it.

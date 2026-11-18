@@ -203,7 +203,7 @@ harness deploy --host root@host --domain api.example.com --email you@example.com
 #   (--dry-run prints the ssh/rsync commands instead of running them)
 
 # prove the deployment, then rotate its secrets
-AGENTOS_API=https://api.example.com ADMIN_KEY=adm_… make smoke
+HARNESS_API=https://api.example.com ADMIN_KEY=adm_… make smoke
 harness secrets rotate --file /data/secrets.env        # inside the container
 ```
 
@@ -343,7 +343,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
 ```
 
 `io` (a `StepIo`) gives you `llm`, `media`, `blobs`, `pool`, `tenant`, `run_id`, `attempt`, and
-`emit(type, data)`. Register the workflow in `crates/agentos/src/workflows/mod.rs::dispatch`.
+`emit(type, data)`. Register the workflow in `crates/harness/src/workflows/mod.rs::dispatch`.
 
 **The one rule:** every tenant query goes through `db::begin(&pool, &tenant)`. Postgres enforces
 row-level security with `FORCE` under a non-superuser role, so a query outside tenant scope silently
@@ -355,7 +355,7 @@ returns **zero rows**. That is the second isolation wall working — and the mos
 ## Repo layout
 
 ```
-crates/agentos/          Rust crate `agentos`, binary `harness`: API + worker, engine, workflows, providers
+crates/harness/          Rust crate `harness`, binary `harness`: API + worker, engine, workflows, providers
   src/api/               HTTP surface (axum handlers)
   src/engine/            durable executor: journal, replay, leases, dispatch
   src/workflows/         chat · studio_job · subscription_audit
@@ -377,12 +377,12 @@ docs/                    MVP_SCOPE · ARCHITECTURE · V1_PLAN · STRATEGY · BUI
 
 | Variable | Default | Notes |
 |---|---|---|
-| `DATABASE_URL` | `postgres://agentos_app:agentos_app@127.0.0.1:5432/agentos` | app role, RLS enforced (internal name) |
-| `DATABASE_ADMIN_URL` | `postgres://localhost:5432/agentos` | migrations/seeding only (superuser) |
+| `DATABASE_URL` | `postgres://harness_app:harness_app@127.0.0.1:5432/app_harness` | app role, RLS enforced (internal name) |
+| `DATABASE_ADMIN_URL` | `postgres://localhost:5432/app_harness` | migrations/seeding only (superuser) |
 | `LLM_PROVIDER` | `mock` | `openrouter` to go live (needs `OPENROUTER_API_KEY`) |
 | `MEDIA_PROVIDER` | `mock` | `fal` to go live (needs `FAL_KEY`) |
 | `LLM_MODEL` / `LLM_CHEAP_MODEL` | Haiku / Llama 8B | cheap model serves `routing.cheap_sources` cohorts |
-| `S3_ENDPOINT` / `S3_BUCKET` | MinIO / `agentos-artifacts` | empty endpoint → filesystem blob driver |
+| `S3_ENDPOINT` / `S3_BUCKET` | MinIO / `app-harness-artifacts` | empty endpoint → filesystem blob driver |
 | `S3_PUBLIC_ENDPOINT` | same as `S3_ENDPOINT` | host a model provider can reach; presigned GET urls are signed for it |
 | `MEDIA_POLL_MAX_WAIT_MS` | `600000` | how long a queued media job may stay pending before the run fails |
 | `SIGNAL_WEBHOOK_URL` | local sink | empty → events stay in the outbox |
@@ -433,9 +433,9 @@ because the approval gate is real. The journal shows `plan attempt=1`, `generate
 | `make up` → cannot connect to Docker daemon | colima isn't running: `colima start` (or `brew services start colima`); on a checksum error `colima stop && colima delete -f && colima start` |
 | Expo app still uses old keys | `EXPO_PUBLIC_*` is inlined at bundle time — restart Metro after `make seed` / `make keys` |
 | A list/endpoint is unexpectedly empty | tenant scope missing in that query (see "the one rule"); RLS returns zero rows by design |
-| No artifacts / `blob_backend: filesystem` | MinIO down → fallback driver; `mc mb local/agentos-artifacts` |
+| No artifacts / `blob_backend: filesystem` | MinIO down → fallback driver; `mc mb local/app-harness-artifacts` |
 | Runs sit in `queued` | no worker: `pgrep -f "harness worker"` then `scripts/worker.sh start` |
-| Postgres missing | `brew services start postgresql@16`; `createdb agentos` (dev.sh does this) |
+| Postgres missing | `brew services start postgresql@16`; `createdb app_harness` (dev.sh does this) |
 
 ---
 
@@ -449,20 +449,14 @@ single Postgres: M0 proves correctness, not throughput. Full list in
 
 ---
 
-## Internal naming debt
+## The old name
 
-Some identifiers still read `agentos` on purpose. They are **internal names, not product names**, and
-renaming them needs migrations and would break running deployments:
-
-| Identifier | Where | Why it stays |
-|---|---|---|
-| `agentos` | Postgres database name, `crates/agentos` crate | a database rename is a migration on live data; the crate rename is a separate, riskier change than the binary |
-| `agentos_app` | Postgres role the service connects as | the role is created by a migration and its password is rotated on running boxes |
-| `agentos-artifacts` | default S3 bucket | existing deployments point `S3_BUCKET` at it; the bucket is data, not branding |
-| `AGENTOS_*` | env vars (`AGENTOS_API`, `AGENTOS_DATA_DIR`, …) | set in compose files, `.env` files and systemd units already on disk |
-
-The binary, the docs and the product name are `harness` / App Harness. When you see `agentos` in code,
-schema or env, read it as "the internal identifier".
+`agentos` was the working name of the service before it became the App Harness. It survives only where
+changing it would rewrite history or another deployment's data: the SQL migration files' own headers, and
+whatever a database created before the rename still calls itself. Everything a reader or an operator
+touches — the crate (`crates/harness`), the binary, the database (`app_harness`), the role
+(`harness_app`), the bucket (`app-harness-artifacts`) and every env var (`HARNESS_*`) — is named for the
+product.
 
 ---
 

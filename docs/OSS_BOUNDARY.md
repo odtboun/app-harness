@@ -1,7 +1,7 @@
 # OSS boundary — what is free and what is paid
 
 > **Status: decided for the name change, still not published.** `LICENSE` is Apache-2.0 and
-> `crates/agentos/Cargo.toml` declares it; the repository stays private until the founder publishes
+> `crates/harness/Cargo.toml` declares it; the repository stays private until the founder publishes
 > it. This document records the split so it is concrete and reviewable.
 
 ---
@@ -53,7 +53,7 @@ self-hosts is a customer who chose us to do it.
 | Path | License | Why |
 |---|---|---|
 | `crates/` (the Rust service, binary `harness`) | Apache-2.0 | This *is* the product; self-hosting it is the promise. |
-| `crates/agentos/migrations/` | Apache-2.0 | The schema is part of the service. It ships under the same grant — a self-hoster needs the data model to run the thing. |
+| `crates/harness/migrations/` | Apache-2.0 | The schema is part of the service. It ships under the same grant — a self-hoster needs the data model to run the thing. |
 | `compose.yaml` | Apache-2.0 | A deployable topology of the licensed work; part of "one container". |
 | `Dockerfile`, `deploy/` | Apache-2.0 | Builds and bootstraps the image a self-hoster runs. |
 | `scripts/` | Apache-2.0 | Dev/CI scripts that boot and drive the App Harness (`dev.sh`, `worker.sh`, `ci.sh`, `harness`). |
@@ -115,7 +115,7 @@ will you?" Both are legitimate; only one has a bill.
 
 - `LICENSE` (repo root) — full Apache License 2.0 text, copyright `2026 Omer Demirtas`. No parameters
   block, no Change Date, nothing to renew.
-- `crates/agentos/Cargo.toml` — `license = "Apache-2.0"`. The crate stays `agentos`; the binary is
+- `crates/harness/Cargo.toml` — `license = "Apache-2.0"`. The crate and the binary are both `harness`;
   `harness`.
 - `LICENSES/Apache-2.0.txt` — canonical text, kept for the paths that reference it by file.
 - `LICENSES/MIT.txt` — canonical MIT text, the grant the SDK repo uses.
