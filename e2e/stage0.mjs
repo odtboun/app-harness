@@ -1190,6 +1190,9 @@ check(
   limited.length > 0 && limitedBody?.error?.code === "rate_limited" && retryAfter !== null,
   `429s=${limited.length} code=${limitedBody?.error?.code ?? "none"} retry-after=${retryAfter ?? "none"}`
 );
+// The bucket is shared by every later caller from this address; let it refill so a
+// second run of this suite (or the next suite) does not start throttled.
+await sleep(2500);
 
 console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — stage-0 additions: ${results.length - failures}/${results.length} checks`);
 process.exit(failures === 0 ? 0 : 1);
