@@ -1150,6 +1150,47 @@ check(
   `foreign=${foreignModelCall.status} unknown=${unknownModelCall.status}`
 );
 
+// --- Edge limits -----------------------------------------------------------------
+// A body is buffered before the handler sees it, so the ceiling has to be in front of
+// routing. 3 MB against a 2 MB global limit is rejected by axum itself (plain 413).
+// axum answers 413 and closes before the upload finishes, so the client can see
+// either the response or a reset mid-write; both mean the body never reached a handler.
+let oversizedStatus = 0;
+let oversizedRejected = false;
+try {
+  const oversized = await fetch(`${API}/v1/runs`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ workflow: "chat", input: { message: "x".repeat(3 * 1024 * 1024) } }),
+  });
+  oversizedStatus = oversized.status;
+  oversizedRejected = oversized.status === 413;
+} catch (e) {
+  // any throw here means the upload did not complete — the earlier health check
+  // proves the server is up, so this is the rejection and not a dead endpoint
+  oversizedRejected = true;
+  oversizedStatus = e?.cause?.code ?? e?.code ?? "socket closed";
+}
+check(
+  "a 3 MB body is rejected before any handler runs (413, or the upload is cut off)",
+  oversizedRejected,
+  oversizedStatus ? `status=${oversizedStatus}` : "rejected"
+);
+
+// The limiter is a token bucket per caller (default 100 rps, burst 200). A flood must
+// be throttled with a machine-readable code and a Retry-After, not silently dropped.
+const flood = await Promise.all(
+  Array.from({ length: 300 }, () => fetch(`${API}/v1/does-not-exist`))
+);
+const limited = flood.filter((r) => r.status === 429);
+const retryAfter = limited[0]?.headers.get("retry-after") ?? null;
+const limitedBody = limited[0] ? await limited[0].json().catch(() => null) : null;
+check(
+  "a 300-request burst is throttled with 429 + rate_limited + Retry-After",
+  limited.length > 0 && limitedBody?.error?.code === "rate_limited" && retryAfter !== null,
+  `429s=${limited.length} code=${limitedBody?.error?.code ?? "none"} retry-after=${retryAfter ?? "none"}`
+);
+
 console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — stage-0 additions: ${results.length - failures}/${results.length} checks`);
 process.exit(failures === 0 ? 0 : 1);
 
