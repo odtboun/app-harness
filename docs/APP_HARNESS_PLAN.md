@@ -46,14 +46,14 @@ no repo tooling. Everything is a function of `(app context, user input, tools)`.
 | dependency + attack surface | small | large (bash, LSP, FS, plugins) | **small, ~6 deps** |
 | TTFT control (prefill, first byte) | manual | tuned for TUI latency | **first-class metric** |
 | per-run cost accounting | ✗ | ✗ | **✓ in the journal** |
-| runs unchanged in the managed runtime | ✗ | ✗ | **✓ same interfaces** |
+| runs unchanged in the App Harness | ✗ | ✗ | **✓ same interfaces** |
 
 ---
 
 ## 2. Scope
 
 **In:** the loop · streaming · the context packager · tool interface · 3 provider adapters · local
-SQLite journal · run records/metrics · `init/dev/run/eval/bench` CLI · remote adapter for the cloud runtime.
+SQLite journal · run records/metrics · `init/dev/run/eval/bench` CLI · remote adapter for App Harness Cloud.
 
 **Out, deliberately** (each is either the App Harness's job or a general-harness feature we reject):
 durability across machines · multi-tenancy · sandboxes/containers · quotas and billing · dashboards ·
@@ -227,7 +227,7 @@ Same model, same prompts, **62% cheaper**. `bench` must reproduce this within ±
   single-tenant by construction.
 - **Run untrusted code.** There is no sandbox here and there won't be one; `runCode`-style tools are
   delegated to a compute provider by the App Harness.
-- **Learn across users.** The outcome loop needs volume and cross-run data — runtime only.
+- **Learn across users.** The outcome loop needs volume and cross-run data — the service only.
 
 That list is the cloud's pitch, printed on the OSS page. It's not a weakness; it's the conversion path.
 
