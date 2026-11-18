@@ -205,6 +205,29 @@ missing is that the *key* is derived from `(run, step, tool, canonical args)` ra
 provider's call id — a re-issued model call invents a new call id, and keying on it defeats the key.
 `src/loop/tools.ts::idempotencyKey` is the reference implementation; port it verbatim.
 
+### 2.5.1 Credentials are handles; identity is per run
+
+**(a) A declaration carries a reference, never a value.** A tool declaration names its credential as a
+handle (`cred_…`). The value appears in no app context, no model call and no journal entry: the journal
+records `${tool, args, credential_handle}` and nothing else. A step whose args would contain a secret is a
+bug in the step, not a redaction problem — redaction is a filter that must be right on every write, and
+the journal is append-only, so being wrong once is permanent. Secret values live in an encrypted store,
+are resolved at call time by the runtime, and are injected by an egress proxy outside the workload; the
+run never holds them. The reason is one sentence: a prompt-injected or replayed run that holds a token can
+exfiltrate it, and an append-only journal makes the leak permanent.
+
+**(b) Identity is per run, not per user.** A tool call runs under a short-lived token scoped to
+`(app, run, tool)`, minted per invocation and expiring with the run. It is not the user's session JWT:
+that is a session credential, one hour, scoped to this deployment's own API, and it must never be handed
+to a third party. A tool that needs to know who the user is receives the run's assertion of identity, not
+a bearer token that speaks for the session. Actor identity is not end-user identity; the two must not
+collapse into one field.
+
+**(c) Status.** `Designed; not implemented — gated on item 5 (tool calling) in §3`. No part of this
+subsection describes behaviour that exists today. It is a constraint on the first implementation, not a
+description of one: a tool layer that stores a secret value in a declaration, journals one in `args`, or
+passes the session JWT to a third party is a regression against this document.
+
 ### 2.6 Media: image, audio, video — same shapes on both sides
 
 **Normative documents:** `leftspin-harness/docs/MEDIA.md` (attachments, tail placement, cost units) and
@@ -276,6 +299,25 @@ part on a chat completion provider, no duplex audio, no audio track on generated
 real bytes — PNG (already `providers/png.rs`), WAV, GIF — so the offline suite can assert formats rather
 than trust them.
 
+### 2.7 Compute leases
+
+`compute` is **one tool** whose backend is a binding — `maritime` | `e2b` | `substrate` — and never a
+product surface of its own. The run names the tool; the binding decides who rents the machine. State is
+hydrated from the content-addressed store into a per-session machine, the work runs there, the state is
+flushed back, and the machine is destroyed at run end: nothing authoritative lives on it, so a lost or
+leaked machine leaks a copy of state the store already owns, and a crash costs a re-hydrate rather than a
+recovery. Credentials reach the machine the same way they reach any other tool — as a handle resolved by
+the egress proxy (§2.5.1), never as a value in the workspace. **The runtime does not build hypervisors**;
+it owns leases, hydration, cost attribution and the record of what touched which machine.
+
+Reference backend: `docs/BOAT_FOR_MOBILE.md`. maritime ephemeral pricing is $0.0055/vCPU-hour +
+$0.00275/GB-hour, so a 2 vCPU / 4 GB machine is ~$0.022/hr — a per-session cost in the fractions of a cent
+($0.0004 for a one-minute session), with no cluster to operate and no capacity to pre-buy. The bound is
+what makes compute a tool rather than a fleet: at that price, a session can be created for one run and
+thrown away, which is the only shape that survives "10,000 users × always-on".
+
+Status: `Designed; not implemented — gated on item 5`.
+
 ---
 
 ## 3. What must land in the MVP
@@ -293,7 +335,7 @@ after the first paying app exists.
 | 6 | Per-run budget (`max_cost_usd`, `max_steps`) beside the existing quotas | `enforce_quota` is monthly/daily only | ~half a day | **landed (money only)** — `max_cost_usd` checked before every step, and in `model_call` against the call's own estimate before it is submitted; `max_steps` still absent |
 | 7 | Per-app provider credentials | `state.rs:18 llm: Arc<dyn Llm>` is process-wide; `route_model` picks a *model* only | see §8.1 — a product decision first | **blocked on §8.1** |
 
-**Not in the MVP, and deliberately:** compute/sandbox (L3), schedules, multi-region, dashboards, a second
+**Not in the MVP, and deliberately:** compute/sandbox (L3, §2.7), schedules, multi-region, dashboards, a second
 journal. The seam for L3 should still exist as a stub — one tool named `compute` with backend `"disabled"`
 — because the credential-handle shape cannot be retrofitted.
 
