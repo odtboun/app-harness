@@ -48,6 +48,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# claim_run is global by design, so these tests build their own database.
+echo "▸ dispatcher fairness (per-app cap + ordering)"
+cargo test --test claim_fairness -- --test-threads=1
+
 echo "▸ acceptance suite (runtime)"
 node e2e/acceptance.mjs
 
