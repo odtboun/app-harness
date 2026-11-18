@@ -26,6 +26,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /src/target/release/agentos /app/agentos
+# On PATH so `docker compose exec leftspin agentos secrets rotate` is the command the
+# docs show; without this the binary is only reachable as /app/agentos.
+RUN ln -sf /app/agentos /usr/local/bin/agentos
 COPY deploy/allinone/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh && mkdir -p /data && chown postgres:postgres /data
 

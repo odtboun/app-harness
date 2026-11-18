@@ -152,6 +152,25 @@ With `APP_ENV=production` the binary refuses to boot when:
 The container sets `APP_ENV=production` only when `PUBLIC_BASE_URL` is provided. A laptop `docker run`
 therefore starts in dev mode, and a deployed box cannot forget to configure itself.
 
+## Rotating secrets
+
+The container generates its secrets on first boot and keeps them in `/data/secrets.env`.
+To rotate without an ssh session into a shell:
+
+```bash
+docker compose -f compose.prod.yaml exec -T leftspin agentos secrets rotate --file /data/secrets.env
+docker compose -f compose.prod.yaml restart leftspin
+```
+
+`--keep-admin` leaves `ADMIN_KEY` alone (rotating the key you are using mid-incident is a
+lockout); `--rotate-db` also changes the `agentos_app` password with `ALTER ROLE` and rewrites
+`DATABASE_URL`, which needs `DATABASE_ADMIN_URL` inside the container. The file is replaced
+atomically at mode 0600 and keys the tool does not own are preserved.
+
+What rotation does, verified on a running stack: every session token minted with the old
+`JWT_SECRET` is rejected (`401`) after the restart, and a fresh `/v1/session` works. Artifact
+URLs signed with the old secret stop working at the same moment.
+
 ## Backups
 
 Postgres is inside the container, so a backup is a dump plus somewhere to put it. Two scripts do the work;
