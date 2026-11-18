@@ -55,6 +55,10 @@ jobs:
       - name: clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      # 73 unit tests existed but nothing ran them. No services needed.
+      - name: unit tests
+        run: cargo test --lib
+
       - name: sdk + app typecheck
         run: |
           npm --prefix packages/sdk ci --no-audit --no-fund
