@@ -31,5 +31,5 @@ Three calls, in order:
 On iOS the same three calls sit inside a SwiftUI view; the only extra step is the
 `Info.plist` ATS entry for a non-localhost URL (see `docs/IOS_CLIENT.md`).
 
-`swift run` needs macOS 12+ and the SDK at `../../packages/sdk-swift`, which is wired in
+`swift run` needs macOS 12+ and the SDK at `../../packages/client-swift`, which is wired in
 `Package.swift` by path — no registry, no version to pin for a local check.

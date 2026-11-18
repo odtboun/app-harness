@@ -75,7 +75,7 @@ deploy-local: deploy-image
 	@echo "logs: docker logs -f leftspin-test   (app keys are printed by the seed)"
 
 test-swift:
-	@cd packages/sdk-swift && swift test
+	@cd packages/client-swift && swift test
 	@echo "(live: AGENTOS_APP_KEY=pk_… swift test --filter LiveTests)"
 
 e2e-workbench:

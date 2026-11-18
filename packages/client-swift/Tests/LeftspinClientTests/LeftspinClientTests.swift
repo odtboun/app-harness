@@ -1,5 +1,5 @@
 import XCTest
-@testable import AgentOS
+@testable import LeftspinClient
 
 final class StubProtocol: URLProtocol {
     static var handler: ((URLRequest) -> (Int, String, String))?
@@ -27,11 +27,11 @@ final class StubProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
-final class AgentOSTests: XCTestCase {
-    private func makeClient() -> AgentOS {
+final class LeftspinClientTests: XCTestCase {
+    private func makeClient() -> LeftspinClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubProtocol.self]
-        return AgentOS(
+        return LeftspinClient(
             baseURL: URL(string: "http://test.local")!,
             appKey: "pk_test_abc",
             urlSession: URLSession(configuration: config)
@@ -108,7 +108,7 @@ final class AgentOSTests: XCTestCase {
         do {
             _ = try await client.createRun(.chat, input: ["message": "hi"])
             XCTFail("expected an error")
-        } catch let error as AgentOSError {
+        } catch let error as LeftspinClientError {
             guard case .http(let status, let code, let message) = error else {
                 return XCTFail("wrong error: \(error)")
             }

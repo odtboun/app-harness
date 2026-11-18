@@ -6,7 +6,7 @@
 // a reply, and (optionally) record a conversion. An iOS app does exactly this inside a
 // SwiftUI view; this target exists so the path can be run from a terminal.
 
-import AgentOS
+import LeftspinClient
 import Foundation
 
 @main
@@ -20,7 +20,7 @@ struct Minimal {
             fail("LEFTSPIN_APP_KEY is required (pk_…)")
         }
 
-        let client = AgentOS(baseURL: baseURL, appKey: appKey)
+        let client = LeftspinClient(baseURL: baseURL, appKey: appKey)
         do {
             // 1. the only credential the app holds: the publishable key, exchanged for a JWT
             let session = try await client.signIn(

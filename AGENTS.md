@@ -38,9 +38,9 @@ Ports: API 8080 · Postgres 5432 · MinIO 9000/9001 · Metro 8081 · signal sink
 ## Add leftspin to an iOS app
 
 ```swift
-// Xcode → File → Add Package Dependencies → Add Local… → packages/sdk-swift
-import AgentOS
-let client = AgentOS(baseURL: URL(string: "http://localhost:8080")!, appKey: pk)
+// Xcode → File → Add Package Dependencies → Add Local… → packages/client-swift
+import LeftspinClient
+let client = LeftspinClient(baseURL: URL(string: "http://localhost:8080")!, appKey: pk)
 try await client.signIn(externalUserId: yourExistingUserId)
 for try await event in try await client.chat("hello") { print(event.delta ?? "") }
 ```
