@@ -8,7 +8,7 @@ Pick the row that matches your feature, and the migration is the same shape.
 
 > **No backend at all yet?** Then there is nothing to migrate — start with the App Harness, which *is* the
 > backend: one container, `POST /v1/session` + `POST /v1/runs` + SSE, and the Swift SDK in
-> `packages/sdk-swift`. Add the models you need with `GET/POST /v1/models/{capability}`
+> `packages/client-swift`. Add the models you need with `GET/POST /v1/models/{capability}`
 > (`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6). The one thing it cannot do yet is let the model call your
 > app's API mid-run: that is the App SDK (`leftspin-sdk`, MIT) running inside a Node service you
 > write. §0 of `leftspin-harness/docs/DEPLOY.md` has the side-by-side, and
@@ -65,7 +65,7 @@ let (bytes, _) = try await URLSession.shared.bytes(for: req)   // hand-parsed st
 After:
 
 ```swift
-let client = AgentOS(baseURL: leftspinURL, appKey: publishableKey)
+let client = LeftspinClient(baseURL: leftspinURL, appKey: publishableKey)
 try await client.signIn(externalUserId: supabaseUser.id.uuidString)
 
 // the workflow reads `message`; put the target language in the text or the app's
@@ -136,7 +136,7 @@ leftspin init --api https://<your-url> --admin-key <ADMIN_KEY> \
 # 2. behaviour as config, not code
 leftspin apps config --app <id> --secret-key sk_… --json '{"system_prompt":"…","limits":{…}}'
 
-# 3. in Xcode: File → Add Package Dependencies → Add Local → packages/sdk-swift
+# 3. in Xcode: File → Add Package Dependencies → Add Local → packages/client-swift
 #    Info.plist: NSAllowsLocalNetworking = YES (only while pointing at localhost)
 
 # 4. swap the service call, keep the UI

@@ -8,9 +8,9 @@ let package = Package(
     name: "minimal",
     platforms: [.macOS(.v12)],
     dependencies: [
-        .package(path: "../../packages/sdk-swift")
+        .package(path: "../../packages/client-swift")
     ],
     targets: [
-        .executableTarget(name: "minimal", dependencies: [.product(name: "AgentOS", package: "sdk-swift")])
+        .executableTarget(name: "minimal", dependencies: [.product(name: "LeftspinClient", package: "client-swift")])
     ]
 )

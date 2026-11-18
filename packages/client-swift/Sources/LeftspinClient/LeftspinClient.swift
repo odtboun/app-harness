@@ -1,19 +1,19 @@
 import Foundation
 
-/// Client for the AgentOS runtime.
+/// Client for the Leftspin App Harness (and App Harness Cloud).
 ///
 /// The app only ever holds the **publishable** key (`pk_test_…`); it exchanges it for
 /// a short-lived user token. Provider keys, prompts and job logic stay server-side.
 ///
 /// ```swift
-/// let client = AgentOS(baseURL: URL(string: "http://localhost:8080")!, appKey: pk)
+/// let client = LeftspinClient(baseURL: URL(string: "http://localhost:8080")!, appKey: pk)
 /// try await client.signIn(externalUserId: "device-user-1")
 ///
 /// for try await event in try await client.chat("plan my week") {
 ///     if let delta = event.delta { print(delta, terminator: "") }
 /// }
 /// ```
-public final class AgentOS: @unchecked Sendable {
+public final class LeftspinClient: @unchecked Sendable {
     public let baseURL: URL
     public let appKey: String
 
@@ -32,12 +32,12 @@ public final class AgentOS: @unchecked Sendable {
     // MARK: - session
 
     @discardableResult
-    public func signIn(externalUserId: String, meta: [String: Any]? = nil) async throws -> AgentOSSession {
+    public func signIn(externalUserId: String, meta: [String: Any]? = nil) async throws -> LeftspinSession {
         var body: [String: Any] = ["app_key": appKey, "external_user_id": externalUserId]
         if let meta { body["meta"] = meta }
 
         let (data, _) = try await rawRequest(path: "/v1/session", method: "POST", body: body, authorized: false)
-        let session: AgentOSSession = try decode(data)
+        let session: LeftspinSession = try decode(data)
         store(token: session.token, expiresAt: session.expiresAtDate, externalUserId: externalUserId)
         return session
     }
@@ -139,7 +139,7 @@ public final class AgentOS: @unchecked Sendable {
                     let (bytes, response) = try await session.bytes(for: req)
                     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                     guard status == 200 else {
-                        throw AgentOSError.http(status: status, code: "stream_failed", message: "stream returned \(status)")
+                        throw LeftspinClientError.http(status: status, code: "stream_failed", message: "stream returned \(status)")
                     }
 
                     var parser = SSEParser()
@@ -212,9 +212,9 @@ public final class AgentOS: @unchecked Sendable {
         do {
             let (data, _) = try await rawRequest(path: path, method: method, body: body, authorized: true)
             return data
-        } catch AgentOSError.http(let status, _, _) where status == 401 {
+        } catch LeftspinClientError.http(let status, _, _) where status == 401 {
             // token expired mid-session: mint a new one once, then retry
-            guard let externalUserId else { throw AgentOSError.unauthorized }
+            guard let externalUserId else { throw LeftspinClientError.unauthorized }
             try await signIn(externalUserId: externalUserId)
             let (data, _) = try await rawRequest(path: path, method: method, body: body, authorized: true)
             return data
@@ -242,10 +242,10 @@ public final class AgentOS: @unchecked Sendable {
         do {
             (data, response) = try await session.data(for: req)
         } catch {
-            throw AgentOSError.transport(error.localizedDescription)
+            throw LeftspinClientError.transport(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
-            throw AgentOSError.transport("no http response")
+            throw LeftspinClientError.transport("no http response")
         }
         guard (200..<300).contains(http.statusCode) else {
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -254,7 +254,7 @@ public final class AgentOS: @unchecked Sendable {
             let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
                 .flatMap { $0?["error"] as? [String: Any] }
                 .flatMap { $0["code"] as? String } ?? "error"
-            throw AgentOSError.http(status: http.statusCode, code: code, message: message)
+            throw LeftspinClientError.http(status: http.statusCode, code: code, message: message)
         }
         return (data, http)
     }
@@ -276,7 +276,7 @@ public final class AgentOS: @unchecked Sendable {
         do {
             return try decoder.decode(T.self, from: data)
         } catch {
-            throw AgentOSError.decoding(String(describing: error))
+            throw LeftspinClientError.decoding(String(describing: error))
         }
     }
 }

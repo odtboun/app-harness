@@ -1,17 +1,17 @@
-# AgentOS Swift SDK
+# LeftspinClient (Swift)
 
-Native iOS/macOS client for the AgentOS runtime. Calls the same HTTP API as `@agentos/sdk`, with no
-dependencies — just Foundation + URLSession.
+The iOS/macOS API client for the Leftspin App Harness — the self-hostable service, or App Harness Cloud. Calls the same HTTP API as `@agentos/sdk`, with no dependencies — just Foundation + URLSession.
+Apache-2.0; the embedded `leftspin-sdk` library is the MIT package, this is the thin client.
 
 ```swift
-.package(path: "../mobile-agent-backend/packages/sdk-swift")   // local
+.package(path: "../mobile-agent-backend/packages/client-swift")   // local
 // or, once published: .package(url: "https://github.com/odtboun/mobile-agent-backend", from: "0.1.0")
 ```
 
 ```swift
-import AgentOS
+import LeftspinClient
 
-let client = AgentOS(baseURL: URL(string: "http://localhost:8080")!, appKey: publishableKey)
+let client = LeftspinClient(baseURL: URL(string: "http://localhost:8080")!, appKey: publishableKey)
 try await client.signIn(externalUserId: "device-user-1")
 
 // streaming chat
@@ -34,10 +34,10 @@ let detail = try await client.getRun(run.runId)   // steps, approvals, artifacts
 ## What's covered
 
 `signIn` · `createRun` · `streamRun` (resumable SSE) · `chat` · `getRun` · `listRuns` · `approve` ·
-`cancel` · `memory`/`remember`/`forget` · `usage` · `ledger` · `emitEvent` · typed `AgentOSError` with
+`cancel` · `memory`/`remember`/`forget` · `usage` · `ledger` · `emitEvent` · typed `LeftspinClientError` with
 the server's stable `code` (`quota_exceeded`, `unauthorized`, …) · automatic re-sign-in once on 401.
 
-Push is not in this package: the runtime currently delivers through the Expo Push Service, so a native
+Push is not in this package: the App Harness delivers through the Expo Push Service, so a native
 app reads notifications from the inbox. Direct APNs is stage 2.
 
 ## Tests

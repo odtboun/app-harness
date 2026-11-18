@@ -22,7 +22,7 @@ Paste this into Claude Code, Codex or Cursor, from your app's repository:
 Read https://github.com/odtboun/mobile-agent-backend/blob/main/AGENTS.md first — it has the hard
 rules and the known gaps. Then add leftspin to this iOS app: ask me for the backend URL and admin
 key (or use my local sandbox at http://localhost:8080). Run `leftspin init` to create the app and
-write Leftspin.xcconfig, add packages/sdk-swift to the Xcode project, and replace exactly one call —
+write Leftspin.xcconfig, add packages/client-swift to the Xcode project, and replace exactly one call —
 the one that talks to my AI backend — with client.chat(...) or client.createRun(.studioJob, ...).
 Do not change my UI or business logic, and show me the diff before applying it. Then run it in the
 simulator and use `leftspin runs tail <run-id>` to show me what happened.
@@ -296,12 +296,12 @@ const { run, sideEffects } = await session.getRun(runId);  // sideEffects.length
 Full surface: `session`, `createRun`, `streamRun`, `getRun`, `listRuns`, `approve`, `cancel`, `memory`,
 `remember`, `forget`, `ledger`, `usage`, `emitEvent`, `notifications`, `registerDevice`.
 
-**Swift (native iOS/macOS)** — `packages/sdk-swift` is a zero-dependency SwiftPM package with the same
+**Swift (native iOS/macOS)** — `packages/client-swift` is a zero-dependency SwiftPM package with the same
 surface (`signIn`, `createRun`, `streamRun` with resumable SSE, `approve`, `memory`, `usage`, `ledger`).
 Tested with `swift test` (6 unit) and against a live sandbox (`--filter LiveTests`, 2 integration).
 
 ```swift
-let client = AgentOS(baseURL: url, appKey: publishableKey)
+let client = LeftspinClient(baseURL: url, appKey: publishableKey)
 try await client.signIn(externalUserId: "device-user-1")
 for try await event in try await client.chat("plan my week") {
     if let delta = event.delta { print(delta, terminator: "") }
@@ -362,7 +362,7 @@ crates/agentos/          Rust crate `agentos`, binary `harness`: API + worker, e
   src/providers/         LLM (OpenRouter/mock) · media (fal/mock) · PNG encoder
   migrations/            schema, roles + RLS policies, dispatcher functions
 packages/sdk/            @agentos/sdk (TypeScript)
-packages/sdk-swift/      AgentOS Swift Package (iOS/macOS)
+packages/client-swift/   LeftspinClient Swift package (iOS/macOS)
 apps/demo-mobile/        Expo app (iOS + Android + web)
 e2e/                     acceptance suite + container smoke test
 scripts/                 dev/stop/worker helpers, signal sink, client env writer

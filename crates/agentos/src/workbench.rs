@@ -150,7 +150,7 @@ LEFTSPIN_PUBLISHABLE_KEY = {pk}
     }
 
     println!("next:");
-    println!("  swift: let client = AgentOS(baseURL: URL(string: LEFTSPIN_BASE_URL)!, appKey: LEFTSPIN_PUBLISHABLE_KEY)");
+    println!("  swift: let client = LeftspinClient(baseURL: URL(string: LEFTSPIN_BASE_URL)!, appKey: LEFTSPIN_PUBLISHABLE_KEY)");
     println!("  docs: docs/IOS_CLIENT.md");
     Ok(())
 }

@@ -67,30 +67,30 @@ public enum JSONValue: Codable, Sendable, Equatable {
     }
 }
 
-public struct AgentOSUser: Codable, Sendable {
+public struct LeftspinUser: Codable, Sendable {
     public let id: String
     public let externalId: String
 }
 
-public struct AgentOSApp: Codable, Sendable {
+public struct LeftspinApp: Codable, Sendable {
     public let id: String
     public let name: String
     public let slug: String
 }
 
-public struct AgentOSRuntime: Codable, Sendable {
+public struct LeftspinRuntime: Codable, Sendable {
     public let llmProvider: String
     public let mediaProvider: String
     public let liveLlm: Bool
     public let liveMedia: Bool
 }
 
-public struct AgentOSSession: Codable, Sendable {
+public struct LeftspinSession: Codable, Sendable {
     public let token: String
     public let expiresAt: Int
-    public let user: AgentOSUser
-    public let app: AgentOSApp
-    public let runtime: AgentOSRuntime
+    public let user: LeftspinUser
+    public let app: LeftspinApp
+    public let runtime: LeftspinRuntime
 
     public var expiresAtDate: Date { Date(timeIntervalSince1970: TimeInterval(expiresAt)) }
 }
@@ -225,7 +225,7 @@ public struct LedgerReport: Codable, Sendable {
     public let verification: LedgerVerification?
 }
 
-public enum AgentOSError: Error, LocalizedError, Sendable {
+public enum LeftspinClientError: Error, LocalizedError, Sendable {
     case http(status: Int, code: String, message: String)
     case decoding(String)
     case transport(String)

@@ -1,6 +1,6 @@
-# Using AgentOS from a native iOS (SwiftUI/UIKit) app
+# Using LeftspinClient from a native iOS (SwiftUI/UIKit) app
 
-Two paths: **use the Swift package** (`packages/sdk-swift`, recommended) or write the ~120 lines yourself
+Two paths: **use the Swift client** (`packages/client-swift`, recommended) or write the ~120 lines yourself
 (appendix below, same API). The TypeScript SDK in `packages/sdk` is for React Native/Expo and the CLI.
 
 ## Before you start: two things that bite
@@ -32,13 +32,13 @@ Loopback is usually exempt already; the LAN case is not. Never ship `NSAllowsArb
 
 ```swift
 // Xcode → File → Add Package Dependencies… → Add Local…
-../mobile-agent-backend/packages/sdk-swift
+../mobile-agent-backend/packages/client-swift
 ```
 
 ```swift
-import AgentOS
+import LeftspinClient
 
-let client = AgentOS(baseURL: URL(string: "http://localhost:8080")!, appKey: publishableKey)
+let client = LeftspinClient(baseURL: URL(string: "http://localhost:8080")!, appKey: publishableKey)
 try await client.signIn(externalUserId: "device-user-1")
 for try await event in try await client.chat("hello") { print(event.delta ?? "") }
 ```
@@ -63,9 +63,9 @@ struct RunHandle: Decodable {
     let streamUrl: String
 }
 
-enum AgentOSError: Error { case http(Int, String) }
+enum LeftspinClientError: Error { case http(Int, String) }
 
-actor AgentOSClient {
+actor MinimalClient {
     let baseURL: URL          // http://localhost:8080 in the simulator
     let publishableKey: String
     private var token: String?
@@ -88,7 +88,7 @@ actor AgentOSClient {
         let (data, response) = try await URLSession.shared.data(for: req)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
-            throw AgentOSError.http(code, String(data: data, encoding: .utf8) ?? "")
+            throw LeftspinClientError.http(code, String(data: data, encoding: .utf8) ?? "")
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -122,7 +122,7 @@ actor AgentOSClient {
                 do {
                     let (bytes, response) = try await URLSession.shared.bytes(for: request(path))
                     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    guard code == 200 else { throw AgentOSError.http(code, "stream failed") }
+                    guard code == 200 else { throw LeftspinClientError.http(code, "stream failed") }
 
                     var event = "message"
                     var data = ""
@@ -151,7 +151,7 @@ actor AgentOSClient {
             "/v1/runs/\(runId)/approve", method: "POST",
             body: ["approval_id": approvalId, "decision": decision]))
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else { throw AgentOSError.http(code, "approve failed") }
+        guard (200..<300).contains(code) else { throw LeftspinClientError.http(code, "approve failed") }
     }
 }
 
@@ -164,7 +164,7 @@ private extension URLRequest {
 Usage:
 
 ```swift
-let client = AgentOSClient(baseURL: URL(string: "http://localhost:8080")!, publishableKey: pk)
+let client = MinimalClient(baseURL: URL(string: "http://localhost:8080")!, publishableKey: pk)
 _ = try await client.signIn(externalUserId: "device-user-1")
 
 let run = try await client.createRun(workflow: "studio_job", input: ["prompt": "coffee poster"])
