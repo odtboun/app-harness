@@ -1,7 +1,7 @@
 # Using LeftspinClient from a native iOS (SwiftUI/UIKit) app
 
 Two paths: **use the Swift client** (`packages/client-swift`, recommended) or write the ~120 lines yourself
-(appendix below, same API). The TypeScript SDK in `packages/sdk` is for React Native/Expo and the CLI.
+(appendix below, same API). The TypeScript SDK in `packages/client-ts` is for React Native/Expo and the CLI.
 
 ## Before you start: two things that bite
 

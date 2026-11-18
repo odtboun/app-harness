@@ -23,9 +23,9 @@ help:
 	@echo "requires: rust, node 22, postgres 16, minio+mc (or docker+colima), xcode for iOS"
 
 setup:
-	@npm --prefix packages/sdk install --no-audit --no-fund
+	@npm --prefix packages/client-ts install --no-audit --no-fund
 	@npm --prefix apps/demo-mobile install --no-audit --no-fund
-	@npm --prefix packages/sdk run build
+	@npm --prefix packages/client-ts run build
 	@cargo build
 	@echo "setup done"
 
@@ -37,7 +37,7 @@ stop:
 
 build:
 	@cargo build
-	@npm --prefix packages/sdk run build
+	@npm --prefix packages/client-ts run build
 
 migrate:
 	@./target/debug/harness migrate
@@ -46,7 +46,7 @@ seed:
 	@./target/debug/harness seed >/dev/null && echo "seeded (.data/demo-apps.json)"
 
 e2e:
-	@npm --prefix packages/sdk run build
+	@npm --prefix packages/client-ts run build
 	@cargo test --lib
 	@cargo test --test claim_fairness -- --test-threads=1
 	@node e2e/acceptance.mjs
@@ -58,7 +58,7 @@ lint:
 	@rustup update stable --no-self-update >/dev/null 2>&1 || true
 	@cargo fmt --all -- --check
 	@cargo clippy --all-targets -- -D warnings
-	@npm --prefix packages/sdk run build
+	@npm --prefix packages/client-ts run build
 	@echo "fmt + clippy + types ok ($(shell rustc --version | cut -d' ' -f2))"
 
 # ── deployment ───────────────────────────────────────────────────────────────
@@ -96,7 +96,7 @@ drill:
 	@./scripts/restore-drill.sh
 
 e2e-docker:
-	@npm --prefix packages/sdk run build
+	@npm --prefix packages/client-ts run build
 	@node e2e/docker-smoke.mjs
 
 link-cli:
@@ -108,11 +108,11 @@ doctor:
 	@./target/debug/harness doctor
 
 ios:
-	@npm --prefix packages/sdk run build
+	@npm --prefix packages/client-ts run build
 	@cd apps/demo-mobile && npm run ios
 
 android:
-	@npm --prefix packages/sdk run build
+	@npm --prefix packages/client-ts run build
 	@cd apps/demo-mobile && npm run android
 
 clean-reset:
