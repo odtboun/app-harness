@@ -85,7 +85,7 @@ costs nothing and removes one legal review from the adoption path. The word "har
 | API clients (TS + Swift), demo app, docs, `e2e/` | this repo | **Apache-2.0** | what a customer embeds and reads |
 
 The contract between the two repos is not a licence question: it is
-[`HARNESS_RUNTIME_CONTRACT.md`](HARNESS_RUNTIME_CONTRACT.md).
+[`SDK_HARNESS_CONTRACT.md`](SDK_HARNESS_CONTRACT.md).
 
 ## 4. What a customer may do today, without paying or asking
 

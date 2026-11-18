@@ -19,7 +19,7 @@ Apache-2.0.** The embedded library and its CLI (`leftspin-sdk`, `leftspin init`)
 Paste this into Claude Code, Codex or Cursor, from your app's repository:
 
 ```
-Read https://github.com/odtboun/mobile-agent-backend/blob/main/AGENTS.md first — it has the hard
+Read https://github.com/odtboun/app-harness/blob/main/AGENTS.md first — it has the hard
 rules and the known gaps. Then add leftspin to this iOS app: ask me for the backend URL and admin
 key (or use my local sandbox at http://localhost:8080). Run `leftspin init` to create the app and
 write Leftspin.xcconfig, add packages/client-swift to the Xcode project, and replace exactly one call —

@@ -1,27 +1,26 @@
 # App SDK ↔ App Harness contract — one loop, two implementations
 
 > **Status: proposed.** Subordinate to [`OFFERINGS_AND_STACK.md`](OFFERINGS_AND_STACK.md) for the compute
-> model and to [`APP_HARNESS_PLAN.md`](APP_HARNESS_PLAN.md) for the harness's own design. **Authoritative
+> model and to [`SDK_PLAN.md`](SDK_PLAN.md) for the SDK's own design. **Authoritative
 > for one thing:** the HTTP and artifact contract between `leftspin-sdk` (separate MIT repo,
-> `odtboun/leftspin-harness`) and this service. Where this document and the code disagree, one of them is
+> `odtboun/app-sdk`) and this service. Where this document and the code disagree, one of them is
 > a bug — name it in a PR rather than picking a side in chat.
 >
 > Companions: [`EXECUTION_ENVIRONMENTS.md`](EXECUTION_ENVIRONMENTS.md) (three runtimes, A/B/C),
 > [`ARCHITECTURE.md`](ARCHITECTURE.md) (engine semantics), [`ARCHITECTURE_STAGES.md`](ARCHITECTURE_STAGES.md)
 > (stage topology), [`OSS_BOUNDARY.md`](OSS_BOUNDARY.md) (licence split).
 >
-> **Terms after the rename.** The product in this repo is the **Leftspin App Harness** (binary
-> `harness`, operator commands `harness serve|worker|migrate|seed|doctor`). The library that supplies the
-> loop is the **Leftspin App SDK** (`leftspin-sdk`, MIT, `odtboun/leftspin-sdk`); this document still
-> calls it "the harness" because that is its role in the contract. "This runtime" means the App Harness
-> service, and "runtime A/B/C" are the execution environments of `EXECUTION_ENVIRONMENTS.md`, not the
-> product.
+> **Terms, since the rename inverted two words.** This repo — the service — is the **Leftspin App
+> Harness** (binary `harness`, operator commands `harness serve|worker|migrate|seed|doctor`). The library
+> that supplies the loop is the **Leftspin App SDK** (`leftspin-sdk`, MIT, `odtboun/app-sdk`, CLI
+> `leftspin`). Below, "the SDK" always means the library and "the App Harness" always means this service;
+> "runtime A/B/C" are the execution environments of `EXECUTION_ENVIRONMENTS.md`, not a product.
 
 ---
 
 ## 0. The decision, in one paragraph
 
-The **harness is the spec and the loop**; the App Harness is **one implementation of that spec** plus the
+The **SDK is the spec and the loop**; the App Harness is **one implementation of that spec** plus the
 four things a laptop cannot have — a journal that survives the machine, isolation you can prove,
 metering, and compute. Every level of the product runs the *same* loop on the *same* contract; the level
 is how much envelope a customer buys. The consequence is uncomfortable and it is the point of this
@@ -53,7 +52,7 @@ process between the phone and the engine would add a hop, a second failure domai
 where the prompt is assembled. The harness is (a) the OSS on-ramp, (b) the local eval/dev loop, (c) the
 reference implementation the Rust one is checked against.
 
-| Owned by the harness (the spec) | Owned by the App Harness (the envelope) |
+| Owned by the SDK (the spec) | Owned by the App Harness (the envelope) |
 |---|---|
 | what a run *is*: shape, budget, steps, terminal event | where a run lives: Postgres journal, leases, fencing |
 | prompt packaging rules + the prefix hash | storing the context artifact and which version ran |
@@ -68,7 +67,7 @@ reference implementation the Rust one is checked against.
 ### 2.1 App context as a versioned, immutable artifact
 
 Today an app's prompting is a mutable JSON blob (`apps.config`) plus three hardcoded workflow defaults.
-Replace that with an artifact the harness can produce and the App Harness can execute:
+Replace that with an artifact the SDK can produce and the App Harness can execute:
 
 ```jsonc
 // POST /v1/admin/apps/:id/contexts   (x-secret-key)
@@ -109,7 +108,7 @@ Given `(context version, user block, input)` the App Harness must produce, **ser
 }
 ```
 
-Conventions, identical to `src/context/packager.ts` in the harness:
+Conventions, identical to `src/context/packager.ts` in the SDK:
 
 1. Sections in fixed order: system prompt → tool catalogue (only catalogued tools) → policy → examples.
 2. Canonical JSON for every structured block: keys sorted, no insignificant whitespace, numbers unquoted.
@@ -150,7 +149,7 @@ cached prefix, which is the same mistake as accepting a client-supplied system p
 
 `workflow` stays for one release as a compatibility shim that maps the three legacy names onto a context
 plus a shape; then it is deleted. Reason it cannot stay: a workflow enum can express three hardcoded
-prompts, and the harness can express nine shapes, declared tools, playbooks and budgets. Everything above
+prompts, and the SDK can express nine shapes, declared tools, playbooks and budgets. Everything above
 "one chat prompt" is unreachable through it.
 
 ### 2.4 What every run must report
@@ -193,7 +192,7 @@ refuses with `budget_exceeded` rather than discovering the overrun after the ven
 ### 2.5 Tools: declaration carries the mode, the engine journals the intent
 
 The declaration lives with the app context (`tools/<name>.yaml`), so what the model sees and what the
-operator reviews are the same file. The handler lives in this repo (or in the harness, locally).
+operator reviews are the same file. The handler lives in this repo (or in the SDK, locally).
 
 | Mode | Meaning | Engine behaviour on resume |
 |---|---|---|
@@ -241,7 +240,7 @@ passes the session JWT to a third party is a regression against this document.
 `leftspin-harness/docs/MODEL_BINDINGS.md` (how a model is *selected and called*: one executor plus a
 table of declarative bindings, so any model with any modality in or out is a config row). Field names, tail block format, capability
 matrix, cost units and error codes live there and this section only records what the App Harness must do
-differently. Do not re-specify shapes here; if the two disagree, the harness document wins.
+differently. Do not re-specify shapes here; if the two disagree, the SDK document wins.
 
 The rule that makes media fit — **bytes never enter the prefix** — is already the reason memory was moved
 out of the system prompt (§2.2). Media is the same argument at a larger size: an image is 1–4k unique
@@ -329,7 +328,7 @@ Status: `Designed; not implemented — gated on item 5`.
 
 ## 3. What must land in the MVP
 
-The MVP is L1 (§4): "just hosting the harness". Each row is here because it is cheap now and expensive
+The MVP is L1 (§4): "just hosting the SDK". Each row is here because it is cheap now and expensive
 after the first paying app exists.
 
 | # | Change | Anchor today | Cost (est.) | State |
@@ -460,10 +459,10 @@ journal ordering; those are not covered yet.
 | # | Decision | Options | Trigger that settles it |
 |---|---|---|---|
 | 1 | Per-app provider credentials | (a) our key, resold per token; (b) BYO key per app, encrypted with rotation; (c) both, per-plan | the first customer who asks "whose OpenAI bill is this?" — decide before L1 has two tenants |
-| 2 | Licence row for the harness repo | **Resolved.** `OSS_BOUNDARY.md` §3 now has the MIT row for `odtboun/leftspin-harness`, and "harness" is reserved for the package — its `scripts/` row no longer says "Dev/CI harness" | — |
+| 2 | Licence row for the SDK repo | **Resolved.** `OSS_BOUNDARY.md` §3 has the MIT row for `odtboun/app-sdk`; "harness" now names this service only, never the package | — |
 | 3 | How `leftspin/` reaches the App Harness | **Resolved for push:** `leftspin push --api <url> --app <id> --secret-key sk_…` parses the directory and posts normalised JSON to `POST /v1/admin/apps/:id/context`; the App Harness never parses YAML. Pull-from-git remains future work | — |
 | 4 | Does `studio_job` stay a workflow | keep (provider-async media semantics), or express it as a context + a `generate_media` tool | after item 5 lands and one media app runs the context path |
-| 5 | Where `reconcile()` lives for L2 | app-side (the customer implements it, as in the harness) or operator-side per tool kind | the first `unreconcilable` tool in a paying app |
+| 5 | Where `reconcile()` lives for L2 | app-side (the customer implements it, as in the SDK) or operator-side per tool kind | the first `unreconcilable` tool in a paying app |
 
 ---
 
@@ -490,7 +489,7 @@ technical buyer's questions.
 ## References
 
 - `leftspin-harness/ARCHITECTURE.md` — the loop, the write ordering, the four crash windows, deviations
-  from `APP_HARNESS_PLAN.md`.
+  from `SDK_PLAN.md`.
 - `leftspin-harness/src/context/packager.ts` — the reference packager (§2.2 is a description of it).
 - `leftspin-harness/src/loop/tools.ts` — idempotency key and the three modes (§2.5).
 - `leftspin-harness/src/remote/client.ts` — the client side of §2.3/§2.4, and `mapEvent` as the escape
