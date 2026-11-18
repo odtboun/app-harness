@@ -10,6 +10,6 @@ for name in api worker sink; do
   fi
   rm -f "$pidfile"
 done
-pkill -f "target/debug/agentos worker" 2>/dev/null || true
-pkill -f "target/debug/agentos serve" 2>/dev/null || true
+pkill -f "target/debug/harness worker" 2>/dev/null || true
+pkill -f "target/debug/harness serve" 2>/dev/null || true
 exit 0

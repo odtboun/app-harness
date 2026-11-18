@@ -16,7 +16,7 @@ import { AgentOS } from "../packages/sdk/dist/index.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const API = process.env.AGENTOS_API ?? "http://localhost:8080";
-const BIN = path.join(ROOT, "target/debug/agentos");
+const BIN = path.join(ROOT, "target/debug/harness");
 const SINK = "http://127.0.0.1:8099";
 const appsFile = JSON.parse(fs.readFileSync(path.join(ROOT, ".data/demo-apps.json"), "utf8"));
 const luma = appsFile.apps.find((a) => a.slug === "luma-studio");
@@ -98,7 +98,7 @@ async function main() {
   // stop any worker started by scripts/dev.sh so we control the crash window,
   // then run our own (with a short lease) for the rest of the suite
   try {
-    execSync("pkill -f 'target/debug/agentos worker'", { stdio: "ignore" });
+    execSync("pkill -f 'target/debug/harness worker'", { stdio: "ignore" });
   } catch {}
   await sleep(500);
   startWorker();

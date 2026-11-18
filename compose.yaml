@@ -62,7 +62,7 @@ services:
   # one-shot: schema + demo apps (keys land in the shared volume)
   init:
     build: .
-    command: ["/bin/sh", "-c", "agentos migrate && agentos seed"]
+    command: ["/bin/sh", "-c", "harness migrate && harness seed"]
     environment:
       DATABASE_ADMIN_URL: postgres://postgres:postgres@postgres:5432/agentos
       DATABASE_URL: postgres://agentos_app:agentos_app@postgres:5432/agentos
@@ -76,7 +76,7 @@ services:
 
   api:
     build: .
-    command: ["agentos", "serve"]
+    command: ["harness", "serve"]
     environment:
       DATABASE_URL: postgres://agentos_app:agentos_app@postgres:5432/agentos
       BIND_ADDR: 0.0.0.0:8080
@@ -106,7 +106,7 @@ services:
 
   worker:
     build: .
-    command: ["agentos", "worker"]
+    command: ["harness", "worker"]
     # a worker serves no HTTP, so the image's API healthcheck does not apply
     healthcheck:
       disable: true

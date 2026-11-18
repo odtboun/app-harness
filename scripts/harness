@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# `harness` is the operator CLI of the App Harness service. The compiled binary
+# lives in target/{release,debug}/harness; this shim finds it so a symlink in
+# ~/.local/bin/harness behaves like the real thing. (Developer-side commands —
+# `leftspin init`, `leftspin push`, `leftspin runs tail` — belong to the App SDK.)
+set -euo pipefail
+
+# resolve symlinks so the shim works when linked into ~/.local/bin
+src="${BASH_SOURCE[0]}"
+while [[ -L "$src" ]]; do
+  dir="$(cd "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  [[ "$src" != /* ]] && src="$dir/$src"
+done
+ROOT="$(cd "$(dirname "$src")/.." && pwd)"
+for candidate in "${HARNESS_BIN:-}" "${AGENTOS_BIN:-}" \
+  "$ROOT/target/release/harness" "$ROOT/target/debug/harness"; do
+  if [[ -n "$candidate" && -x "$candidate" ]]; then
+    exec "$candidate" "$@"
+  fi
+done
+echo "harness: no built binary found — run 'make build' first" >&2
+exit 127

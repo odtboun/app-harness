@@ -6,7 +6,7 @@ help:
 	@echo "make setup    install node deps + build the SDK and the Rust binaries"
 	@echo "make dev      boot the native sandbox (postgres, minio, api, worker, sink)"
 	@echo "make stop     stop api + worker + sink"
-	@echo "make e2e      39 runtime checks (kill/restart, retry, stream reconnect, isolation)"
+	@echo "make e2e      39 App Harness checks (kill/restart, retry, stream reconnect, isolation)"
 	@echo "make e2e-workbench  16 control-plane checks (apps, keys, audit, rotation, CLI)"
 	@echo "make ios      open the demo app in the iOS simulator (Android: make android)"
 	@echo "make doctor   check local wiring"
@@ -40,10 +40,10 @@ build:
 	@npm --prefix packages/sdk run build
 
 migrate:
-	@./target/debug/agentos migrate
+	@./target/debug/harness migrate
 
 seed:
-	@./target/debug/agentos seed >/dev/null && echo "seeded (.data/demo-apps.json)"
+	@./target/debug/harness seed >/dev/null && echo "seeded (.data/demo-apps.json)"
 
 e2e:
 	@npm --prefix packages/sdk run build
@@ -101,11 +101,11 @@ e2e-docker:
 
 link-cli:
 	@mkdir -p $$HOME/.local/bin
-	@ln -sf "$(CURDIR)/scripts/leftspin" $$HOME/.local/bin/leftspin
-	@echo "leftspin -> $(CURDIR)/scripts/leftspin (add ~/.local/bin to PATH if needed)"
+	@ln -sf "$(CURDIR)/scripts/harness" $$HOME/.local/bin/harness
+	@echo "harness -> $(CURDIR)/scripts/harness (add ~/.local/bin to PATH if needed)"
 
 doctor:
-	@./target/debug/agentos doctor
+	@./target/debug/harness doctor
 
 ios:
 	@npm --prefix packages/sdk run build
@@ -116,7 +116,7 @@ android:
 	@cd apps/demo-mobile && npm run android
 
 clean-reset:
-	@./target/debug/agentos seed --reset >/dev/null && echo "demo apps reset"
+	@./target/debug/harness seed --reset >/dev/null && echo "demo apps reset"
 
 up:
 	@# docker path needs a daemon; colima is the one installed here (no Docker Desktop)

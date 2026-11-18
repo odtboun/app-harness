@@ -692,7 +692,7 @@ impl ModelBinding {
             }
         }
         merged.retain(|binding| !binding.model.trim().is_empty());
-        // Stable output for `leftspin doctor` and a future `GET /v1/models`.
+        // Stable output for `harness doctor` and a future `GET /v1/models`.
         merged.sort_by(|a, b| a.capability.cmp(&b.capability));
         merged
     }

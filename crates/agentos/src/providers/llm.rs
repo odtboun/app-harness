@@ -273,8 +273,8 @@ impl Llm for OpenRouter {
             .client
             .post(format!("{}/chat/completions", self.cfg.llm.base_url))
             .bearer_auth(&self.cfg.llm.api_key)
-            .header("HTTP-Referer", "https://agentos.dev")
-            .header("X-Title", "AgentOS Runtime")
+            .header("HTTP-Referer", "https://leftspin.dev")
+            .header("X-Title", "Leftspin App Harness")
             .json(&body)
             .send()
             .await?;
@@ -290,8 +290,8 @@ impl Llm for OpenRouter {
                     .client
                     .post(format!("{}/chat/completions", self.cfg.llm.base_url))
                     .bearer_auth(&self.cfg.llm.api_key)
-                    .header("HTTP-Referer", "https://agentos.dev")
-                    .header("X-Title", "AgentOS Runtime")
+                    .header("HTTP-Referer", "https://leftspin.dev")
+                    .header("X-Title", "Leftspin App Harness")
                     .json(&body)
                     .send()
                     .await?;
