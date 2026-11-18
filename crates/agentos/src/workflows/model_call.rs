@@ -72,7 +72,7 @@ pub fn check_request(
 ) -> Result<(), AppError> {
     let Some((allowed, max)) = accepted_modalities(capability) else {
         return Err(AppError::model_unsupported(format!(
-            "capability '{capability}' is not one this runtime executes ({CAPABILITIES:?})"
+            "capability '{capability}' is not one the App Harness executes ({CAPABILITIES:?})"
         )));
     };
     if attachments.len() > max {

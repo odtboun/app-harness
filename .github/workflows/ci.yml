@@ -67,7 +67,7 @@ jobs:
           (cd apps/demo-mobile && npx tsc --noEmit)
 
   e2e:
-    name: runtime + workbench suites
+    name: App Harness + workbench suites
     runs-on: ubuntu-24.04
     needs: checks
     services:

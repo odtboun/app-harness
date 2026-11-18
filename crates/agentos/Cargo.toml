@@ -2,10 +2,12 @@
 name = "agentos"
 version = "0.1.0"
 edition = "2021"
-description = "AgentOS runtime: durable, isolated, mobile-first execution layer for AI apps"
+description = "Leftspin App Harness: the self-hostable service that runs durable, isolated AI features for mobile apps"
 
+# The crate is still `agentos` (internal identifier, see README §Internal naming debt);
+# the operator binary is `harness`.
 [[bin]]
-name = "agentos"
+name = "harness"
 path = "src/main.rs"
 
 [dependencies]

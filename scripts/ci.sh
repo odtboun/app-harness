@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 
 DATA="$PWD/.data"
 mkdir -p "$DATA/pids" "$DATA/logs"
-BIN=./target/debug/agentos
+BIN=./target/debug/harness
 
 echo "▸ migrate + seed"
 $BIN migrate
@@ -43,7 +43,7 @@ echo "$WORKER_PID" > "$DATA/pids/worker.pid"
 
 cleanup() {
   kill "$API_PID" "$WORKER_PID" "$SINK_PID" 2>/dev/null || true
-  pkill -f "target/debug/agentos" 2>/dev/null || true
+  pkill -f "target/debug/harness" 2>/dev/null || true
   pkill -f "signal-sink.mjs" 2>/dev/null || true
 }
 trap cleanup EXIT

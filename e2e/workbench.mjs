@@ -14,7 +14,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const API = process.env.AGENTOS_API ?? "http://localhost:8080";
 const ADMIN = process.env.ADMIN_KEY ?? "agnt_admin_dev_key";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const BIN = path.join(ROOT, "target/debug/agentos");
+const BIN = path.join(ROOT, "target/debug/harness");
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -135,9 +135,9 @@ check("one app's secret cannot read another app", crossRead.status === 403, `sta
 
 // ── the CLI is a real client of the same surface ────────────────────────────
 const cliList = execSync(`${BIN} apps list`, { encoding: "utf8" });
-check("CLI lists apps through the control API", cliList.includes(appId), "agentos apps list");
+check("CLI lists apps through the control API", cliList.includes(appId), "harness apps list");
 const cliOverview = execSync(`${BIN} apps overview --app ${appId} --secret-key ${newSecret}`, { encoding: "utf8" });
-check("CLI reads an app overview", cliOverview.includes("recent_runs"), "agentos apps overview");
+check("CLI reads an app overview", cliOverview.includes("recent_runs"), "harness apps overview");
 
 console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — workbench\n`);
 process.exit(failures === 0 ? 0 : 1);

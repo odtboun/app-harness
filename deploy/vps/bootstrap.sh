@@ -27,7 +27,7 @@ docker compose version >/dev/null 2>&1 || {
 }
 
 if [[ ! -f .env && -f .env.deploy ]]; then
-  echo "▸ using .env.deploy (provider settings shipped by 'leftspin deploy')"
+  echo "▸ using .env.deploy (provider settings shipped by 'harness deploy')"
   cp .env.deploy .env
   chmod 600 .env
   # the domain is authoritative on the host, whatever the file said

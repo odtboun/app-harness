@@ -5,7 +5,7 @@
 //! missing was the distance between "I have a repo" and "I have a URL": four manual
 //! steps, in the right order, none of which told you when it was wrong.
 //!
-//! `leftspin deploy --host root@1.2.3.4 --domain api.example.com` does:
+//! `harness deploy --host root@1.2.3.4 --domain api.example.com` does:
 //!
 //!   1. `ssh` preflight — reachable, and Docker present (installable by bootstrap);
 //!   2. `rsync` the tree, excluding build output, dependencies and local data;

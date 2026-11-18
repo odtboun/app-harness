@@ -42,8 +42,8 @@ if ! psql -lqt 2>/dev/null | cut -d'|' -f1 | grep -qw agentos; then
   say "created database agentos"
 fi
 cargo build --quiet
-./target/debug/agentos migrate >/dev/null
-./target/debug/agentos seed > "$DATA/seed.json"
+./target/debug/harness migrate >/dev/null
+./target/debug/harness seed > "$DATA/seed.json"
 say "migrations + demo apps"
 
 # ── client config (Expo reads EXPO_PUBLIC_* at bundle time) ─────────────────
@@ -71,7 +71,7 @@ fi
 if [ -f "$DATA/pids/api.pid" ] && kill -0 "$(cat "$DATA/pids/api.pid")" 2>/dev/null; then
   say "api already running"
 else
-  nohup ./target/debug/agentos serve > "$DATA/logs/api.log" 2>&1 &
+  nohup ./target/debug/harness serve > "$DATA/logs/api.log" 2>&1 &
   echo $! > "$DATA/pids/api.pid"
   for _ in $(seq 1 40); do curl -sf -o /dev/null http://127.0.0.1:8080/v1/health && break; sleep 0.25; done
   say "api on :8080"
@@ -81,7 +81,7 @@ if [ -f "$DATA/pids/worker.pid" ] && kill -0 "$(cat "$DATA/pids/worker.pid")" 2>
   say "worker already running"
 else
   SIGNAL_WEBHOOK_URL="${SIGNAL_WEBHOOK_URL:-http://127.0.0.1:8099/events}" ALLOW_CHAOS="${ALLOW_CHAOS:-true}" \
-    nohup ./target/debug/agentos worker > "$DATA/logs/worker.log" 2>&1 &
+    nohup ./target/debug/harness worker > "$DATA/logs/worker.log" 2>&1 &
   echo $! > "$DATA/pids/worker.pid"
   say "durable worker started"
 fi

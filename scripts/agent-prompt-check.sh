@@ -3,7 +3,7 @@
 set -euo pipefail
 # Works against any deployment: AGENTOS_API + ADMIN_KEY, or the local sandbox.
 API="${AGENTOS_API:-http://localhost:8080}"
-BIN=./target/debug/agentos
+BIN=./target/debug/harness
 if [[ -z "${ADMIN_KEY:-}" && -f .env ]]; then
   ADMIN_KEY="$(grep -E '^ADMIN_KEY=' .env | cut -d= -f2-)"
 fi

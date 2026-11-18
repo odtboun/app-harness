@@ -145,7 +145,7 @@ pub async fn bootstrap(cfg: Config) -> anyhow::Result<AppState> {
 
 async fn version() -> axum::Json<serde_json::Value> {
     axum::Json(json!({
-        "name": "agentos",
+        "name": "leftspin-app-harness",
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }

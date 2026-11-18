@@ -4,7 +4,14 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 
 #[derive(Parser)]
-#[command(name = "agentos", about = "Durable, isolated, mobile-first AI runtime")]
+#[command(
+    name = "harness",
+    version,
+    about = "Leftspin App Harness — durable, isolated AI features for mobile apps",
+    long_about = "The App Harness service: durable runs, per-user isolation, quotas, artifacts and metering.\n\
+                  This binary is the operator side (`serve`, `worker`, `migrate`, `seed`, `doctor`, `apps`, `runs`).\n\
+                  Developer-side commands (`leftspin init`, `leftspin push`, `leftspin runs tail`) ship with the App SDK."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -312,7 +319,7 @@ async fn shutdown_signal() {
 }
 
 async fn doctor(cfg: &agentos::config::Config, live: bool) -> anyhow::Result<()> {
-    println!("AgentOS doctor\n");
+    println!("App Harness doctor\n");
     let url = std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
     match agentos::db::connect(&url).await {
         Ok(pool) => {
@@ -518,7 +525,7 @@ async fn probe_providers(cfg: &agentos::config::Config) {
     if caps.speech {
         match provider
             .speak(SpeechRequest {
-                text: "agentos doctor".into(),
+                text: "harness doctor".into(),
                 voice: None,
             })
             .await

@@ -17,7 +17,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/agentos/Cargo.toml crates/agentos/Cargo.toml
 COPY crates/agentos/migrations crates/agentos/migrations
 COPY crates/agentos/src crates/agentos/src
-RUN cargo build --release --bin agentos
+RUN cargo build --release --bin harness
 
 FROM postgres:16-bookworm
 
@@ -25,10 +25,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends curl tini ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /src/target/release/agentos /app/agentos
-# On PATH so `docker compose exec leftspin agentos secrets rotate` is the command the
-# docs show; without this the binary is only reachable as /app/agentos.
-RUN ln -sf /app/agentos /usr/local/bin/agentos
+COPY --from=builder /src/target/release/harness /app/harness
+# On PATH so `docker compose exec leftspin harness secrets rotate` is the command the
+# docs show; without this the binary is only reachable as /app/harness.
+RUN ln -sf /app/harness /usr/local/bin/harness
 COPY deploy/allinone/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh && mkdir -p /data && chown postgres:postgres /data
 

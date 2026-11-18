@@ -71,12 +71,12 @@ else
 fi
 
 echo "[leftspin] migrating (APP_ENV=$APP_ENV)"
-/app/agentos migrate
+/app/harness migrate
 
 if [ "${LEFTSPIN_SEED_DEMO:-0}" = "1" ]; then
   echo "[leftspin] seeding demo apps"
-  /app/agentos seed || true
+  /app/harness seed || true
 fi
 
 echo "[leftspin] serving on ${BIND_ADDR:-0.0.0.0:8080} (worker embedded)"
-exec /app/agentos serve --with-worker
+exec /app/harness serve --with-worker

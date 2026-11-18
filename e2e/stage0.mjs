@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const API = process.env.AGENTOS_API ?? "http://localhost:8080";
 const SINK_FILE = path.join(ROOT, ".data", "sink-events.jsonl");
-const BIN = path.join(ROOT, "target", "debug", "agentos");
+const BIN = path.join(ROOT, "target", "debug", "harness");
 
 const apps = JSON.parse(fs.readFileSync(path.join(ROOT, ".data/demo-apps.json"), "utf8")).apps;
 const luma = apps.find((a) => a.slug === "luma-studio");
