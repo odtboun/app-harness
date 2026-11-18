@@ -1,9 +1,12 @@
-# AgentOS
+# Leftspin App Harness
 
-**The backend for mobile apps with AI features and agents.** One SDK instead of a hand-built gateway:
-provider keys stay server-side, multi-step jobs survive the app closing *and* the backend dying, every
-user's memory and actions are isolated and audited, and the runtime emits the conversion signals your
-ad accounts actually need.
+**The self-hostable service behind mobile apps with AI features and agents.** One SDK instead of a
+hand-built gateway: provider keys stay server-side, multi-step jobs survive the app closing *and* the
+backend dying, every user's memory and actions are isolated and audited, and the App Harness emits the
+conversion signals your ad accounts actually need.
+
+This repository *is* the App Harness — the part you run. **One container, your cloud, your keys,
+Apache-2.0.** The embedded library and its CLI (`leftspin-sdk`, `leftspin init`) live in the App SDK.
 
 > **Status: M0 — working local sandbox.** Real Rust service, real Postgres, real S3 API, real worker
 > process, real SDK, real iOS/Android app. Model providers are deterministic mocks until you add keys.
@@ -35,7 +38,7 @@ The agent-reader entry point is [`AGENTS.md`](AGENTS.md); the same content is at
 ```bash
 make setup    # node deps + SDK build + cargo build
 make dev      # postgres, minio(S3), migrations, 2 demo apps, API, worker, signal sink
-make e2e      # 71 checks (39 runtime + 16 workbench + 16 stage-0), incl. killing the worker mid-job
+make e2e      # 71 checks (39 App Harness + 16 workbench + 16 stage-0), incl. killing the worker mid-job
 make ios      # demo app in the iOS simulator     (android: make android)
 ```
 
@@ -137,7 +140,7 @@ Sign in with two different user ids to see the isolation proof — the second us
 ## Prove it
 
 ```bash
-make e2e            # 71 checks: runtime, workbench, stage-0 additions (~4 min)
+make e2e            # 71 checks: App Harness, workbench, stage-0 additions (~4 min)
 make e2e-workbench  # control plane: 16 checks (apps, keys, audit, rotation, CLI)
 make e2e-docker     # container path: 9 checks, includes killing the worker *container*
 ```
@@ -164,19 +167,19 @@ The suite asserts the claims, not just the happy path:
 
 ## Workbench (the control plane)
 
-The runtime serves the app's end users; the workbench is how *you* operate it. Same program, separate
+The App Harness serves the app's end users; the workbench is how *you* operate it. Same program, separate
 surface, separate blast radius — a workbench deploy must never touch streaming.
 
 ```bash
-agentos apps list                                   # every app + users, runs, spend, protected users
-agentos apps create --name "Luma" --slug luma --config '{"plan":"pilot"}'
-agentos apps config --app <id> --secret-key sk_… --json '{"limits":{"runs_per_day_per_user":50}}'
-agentos apps overview --app <id> --secret-key sk_…
-agentos apps rotate --app <id> --secret-key sk_…    # revokes every live session token
-agentos runs   --app <id> --secret-key sk_… --status waiting
-agentos runs   tail <run-id> --app <id> --secret-key sk_…      # live journal in a terminal
-agentos runs   replay <run-id> --app <id> --secret-key sk_…    # re-drive it from the journal
-agentos ledger --app <id> --secret-key sk_… --verify
+harness apps list                                   # every app + users, runs, spend, protected users
+harness apps create --name "Luma" --slug luma --config '{"plan":"pilot"}'
+harness apps config --app <id> --secret-key sk_… --json '{"limits":{"runs_per_day_per_user":50}}'
+harness apps overview --app <id> --secret-key sk_…
+harness apps rotate --app <id> --secret-key sk_…    # revokes every live session token
+harness runs   --app <id> --secret-key sk_… --status waiting
+harness runs   tail <run-id> --app <id> --secret-key sk_…      # live journal in a terminal
+harness runs   replay <run-id> --app <id> --secret-key sk_…    # re-drive it from the journal
+harness ledger --app <id> --secret-key sk_… --verify
 ```
 
 `apps list` (bootstrap key) is the operator landing page; everything else is scoped to one app's secret
@@ -196,12 +199,12 @@ maritime create my-app --repo https://github.com/<you>/<repo> \
   --dockerfile deploy/allinone/Dockerfile --public --port 8080 --memory 4096
 
 # or any VPS, from this checkout — one command, prints the admin key at the end
-leftspin deploy --host root@host --domain api.example.com --email you@example.com
+harness deploy --host root@host --domain api.example.com --email you@example.com
 #   (--dry-run prints the ssh/rsync commands instead of running them)
 
 # prove the deployment, then rotate its secrets
 AGENTOS_API=https://api.example.com ADMIN_KEY=adm_… make smoke
-leftspin secrets rotate --file /data/secrets.env        # inside the container
+harness secrets rotate --file /data/secrets.env        # inside the container
 ```
 
 `make smoke` runs 10 checks against the deployed URL — TLS with a real certificate, app
@@ -228,7 +231,7 @@ curl -X POST $API/v1/runs -H "Authorization: Bearer $TOKEN" -d '{"workflow":"cha
 curl -X POST $API/v1/schedules -H "Authorization: Bearer $TOKEN" -d '{"workflow":"subscription_audit","cron":"0 7 * * *"}'
 
 # a webhook when a run finishes (per app, HMAC-signed over the raw body)
-agentos apps config --app <id> --secret-key sk_… --json '{"webhooks":{"run_completed":{"url":"https://acme.dev/hook","secret":"whsec_…"}}}'
+harness apps config --app <id> --secret-key sk_… --json '{"webhooks":{"run_completed":{"url":"https://acme.dev/hook","secret":"whsec_…"}}}'
 ```
 
 Every run records the `config_version` and a `config_snapshot` it ran under, so a config edit never
@@ -352,7 +355,7 @@ returns **zero rows**. That is the second isolation wall working — and the mos
 ## Repo layout
 
 ```
-crates/agentos/          Rust crate: API + worker binaries, engine, workflows, providers
+crates/agentos/          Rust crate `agentos`, binary `harness`: API + worker, engine, workflows, providers
   src/api/               HTTP surface (axum handlers)
   src/engine/            durable executor: journal, replay, leases, dispatch
   src/workflows/         chat · studio_job · subscription_audit
@@ -374,7 +377,7 @@ docs/                    MVP_SCOPE · ARCHITECTURE · V1_PLAN · STRATEGY · BUI
 
 | Variable | Default | Notes |
 |---|---|---|
-| `DATABASE_URL` | `postgres://agentos_app:agentos_app@127.0.0.1:5432/agentos` | runtime role, RLS enforced |
+| `DATABASE_URL` | `postgres://agentos_app:agentos_app@127.0.0.1:5432/agentos` | app role, RLS enforced (internal name) |
 | `DATABASE_ADMIN_URL` | `postgres://localhost:5432/agentos` | migrations/seeding only (superuser) |
 | `LLM_PROVIDER` | `mock` | `openrouter` to go live (needs `OPENROUTER_API_KEY`) |
 | `MEDIA_PROVIDER` | `mock` | `fal` to go live (needs `FAL_KEY`) |
@@ -399,10 +402,10 @@ MEDIA_PROVIDER=fal        FAL_KEY=...
 LLM_MODEL=anthropic/claude-3.5-haiku      # any OpenRouter slug that supports streaming
 FAL_MODEL=fal-ai/flux/schnell
 
-agentos doctor --live     # one real call per provider: model, latency, tokens, cost, or the error
+harness doctor --live     # one real call per provider: model, latency, tokens, cost, or the error
 ```
 
-`doctor --live` runs the **same adapters the runtime uses**, so a green probe means the key, model slug,
+`doctor --live` runs the **same adapters the App Harness uses**, so a green probe means the key, model slug,
 streaming parser, and fal queue/polling path all work. If a model rejects `response_format`, the adapter
 retries once without it instead of failing the run.
 
@@ -431,7 +434,7 @@ because the approval gate is real. The journal shows `plan attempt=1`, `generate
 | Expo app still uses old keys | `EXPO_PUBLIC_*` is inlined at bundle time — restart Metro after `make seed` / `make keys` |
 | A list/endpoint is unexpectedly empty | tenant scope missing in that query (see "the one rule"); RLS returns zero rows by design |
 | No artifacts / `blob_backend: filesystem` | MinIO down → fallback driver; `mc mb local/agentos-artifacts` |
-| Runs sit in `queued` | no worker: `pgrep -f "agentos worker"` then `scripts/worker.sh start` |
+| Runs sit in `queued` | no worker: `pgrep -f "harness worker"` then `scripts/worker.sh start` |
 | Postgres missing | `brew services start postgresql@16`; `createdb agentos` (dev.sh does this) |
 
 ---
@@ -446,18 +449,35 @@ single Postgres: M0 proves correctness, not throughput. Full list in
 
 ---
 
+## Internal naming debt
+
+Some identifiers still read `agentos` on purpose. They are **internal names, not product names**, and
+renaming them needs migrations and would break running deployments:
+
+| Identifier | Where | Why it stays |
+|---|---|---|
+| `agentos` | Postgres database name, `crates/agentos` crate | a database rename is a migration on live data; the crate rename is a separate, riskier change than the binary |
+| `agentos_app` | Postgres role the service connects as | the role is created by a migration and its password is rotated on running boxes |
+| `agentos-artifacts` | default S3 bucket | existing deployments point `S3_BUCKET` at it; the bucket is data, not branding |
+| `AGENTOS_*` | env vars (`AGENTOS_API`, `AGENTOS_DATA_DIR`, …) | set in compose files, `.env` files and systemd units already on disk |
+
+The binary, the docs and the product name are `harness` / App Harness. When you see `agentos` in code,
+schema or env, read it as "the internal identifier".
+
+---
+
 ## Docs
 
 | Doc | What's in it |
 |---|---|
 | [`docs/MVP_SCOPE.md`](docs/MVP_SCOPE.md) | what the MVP proves, claim by claim, and how to disprove it |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | engine semantics, isolation model, DDIA properties, failure modes |
-| [`docs/ARCHITECTURE_STAGES.md`](docs/ARCHITECTURE_STAGES.md) | the three stages (local → pilot → commercial), the workbench/runtime split, and what must be true before each stage |
+| [`docs/ARCHITECTURE_STAGES.md`](docs/ARCHITECTURE_STAGES.md) | the three stages (local → pilot → commercial), the workbench/App Harness split, and what must be true before each stage |
 | [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | production cloud choice, services, DB/queue/cache/observability, cost tiers, and what I'd change from the current plan |
 | [`docs/OFFERING.md`](docs/OFFERING.md) | the complete offering, 79 items in 9 groups |
 | [`docs/OFFERING_STAGES.md`](docs/OFFERING_STAGES.md) | every offering item → stage, with reason, plus the 7 cheap stage-0 additions |
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | one-container deploy: maritime.sh (~$1/mo), a VPS, or a laptop |
-| [`docs/OSS_BOUNDARY.md`](docs/OSS_BOUNDARY.md) | what is Apache-2.0, what is BUSL-1.1, and why (proposed) |
+| [`docs/OSS_BOUNDARY.md`](docs/OSS_BOUNDARY.md) | what is Apache-2.0, what is MIT, and why |
 | [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary, open decisions |
 | [`docs/IOS_CLIENT.md`](docs/IOS_CLIENT.md) | adding the Swift package to an Xcode app (ATS, base URL, key model) |
 | [`docs/STRATEGY.md`](docs/STRATEGY.md) | positioning, market, pricing, pitch |
