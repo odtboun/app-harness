@@ -8,7 +8,7 @@
 #
 # Host ports are offset from the native sandbox (5433 for Postgres) so both can
 # run at the same time.
-name: app-harness
+name: leftspin
 
 services:
   postgres:

@@ -448,7 +448,7 @@ journal ordering; those are not covered yet.
   cost stays $0–20; no new service, no queue, no cache server, no sandbox.
 - **The engine's durability model.** Leases, fencing, `claim_run()`, RLS and the ledger are correct as
   built; this contract sits on top of them.
-- **The licence split.** `OSS_BOUNDARY.md` covers this repo (Apache-2.0 for the harness core and the API clients, MIT for the SDK).
+- **The licence split.** `OSS_BOUNDARY.md` covers this repo (Apache-2.0 for the Harness core and the API clients, MIT for the SDK).
   The harness is a separate MIT repo, and that document now carries the row and reserves the word
   "harness" for the package (see §8.2).
 

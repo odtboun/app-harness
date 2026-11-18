@@ -71,7 +71,7 @@ Rule of thumb for anything added later: **if it runs on the customer's box as pa
 Apache-2.0 here; if it is embedded in their app, it follows the client's licence; if it is the library
 they import into their own backend, it belongs in the SDK repo under MIT.**
 
-### The harness library is a separate artefact, and it is MIT
+### The SDK is a separate artefact, and it is MIT
 
 The App SDK repo (`odtboun/app-sdk`, package `leftspin-sdk`, CLI `leftspin`) does not live here and
 is **MIT**. It is a library a customer imports into their own process — no account, no service — so MIT
@@ -131,7 +131,7 @@ will you?" Both are legitimate; only one has a bill.
 
 1. **Publish now or after the first partner?** The licence question is settled, so the remaining
    question is support surface: a public repo means issues and security reports months before there is
-   revenue to pay for them. Recommendation: publish the SDK and the docs first, then the harness repo
+   revenue to pay for them. Recommendation: publish the SDK and the docs first, then the App Harness repo
    once a partner asks to self-host — which is exactly the moment the source becomes a sales asset.
 2. **Does the demo app stay in this repo?** It is Apache-2.0 and it is the best integration example;
    the counter-argument is that it hands a competitor a head start. Resolution this doc assumes:
