@@ -17,7 +17,7 @@
               └── claim_run() — the only cross-tenant read/write (SECURITY DEFINER)
 ```
 
-Local → AWS mapping (nothing in the runtime knows the difference):
+Local → AWS mapping (nothing in the App Harness knows the difference):
 
 | Local | Prod |
 |---|---|
@@ -80,7 +80,7 @@ This is not decoration; each one is a specific line of code you can point at.
    unset scope matches nothing (default deny).
 4. `app.scope = 'app'` is used only by the trusted worker and app-level admin queries; it can
    still never cross `app_id`.
-5. The runtime role `harness_app` is `NOSUPERUSER NOBYPASSRLS`. Superusers bypass RLS, so this is
+5. The App Harness role `harness_app` is `NOSUPERUSER NOBYPASSRLS`. Superusers bypass RLS, so this is
    load-bearing for the guarantee.
 6. The ledger is append-only at the database level (trigger) and hash-chained per app.
 
@@ -103,7 +103,7 @@ This is not decoration; each one is a specific line of code you can point at.
   delivery is a separate loop with retries/backoff/dead-lettering. `claim_conversion_events()` is
   another SECURITY DEFINER dispatcher so delivery can see across tenants without weakening RLS.
   Payloads are Meta-CAPI shaped (`event_id`, `action_source=app`, hashed `external_id`), and only
-  events the runtime actually observed are emitted.
+  events the App Harness actually observed are emitted.
 
 ## Failure modes
 
