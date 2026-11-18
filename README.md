@@ -151,7 +151,7 @@ The suite asserts the claims, not just the happy path:
 | Claim | How it's tested |
 |---|---|
 | Keys never reach the device | token, API surface, and run payloads inspected for key material |
-| Jobs survive a crash | `SIGKILL` the worker mid-render → resume, `plan` still attempt 1 |
+| Jobs survive a crash | `SIGKILL` the worker mid-render → resume, `plan` still attempt 1 — **measured 5.9 s at `LEASE_SECONDS=5`** (5 s lease + ~1 s claim poll); at the 30 s default it is ~31 s by construction. The number is the lease TTL, not process start |
 | Retries are real and bounded | forced provider failure → attempt 2 succeeds; forced-always → `failed` after 3 |
 | Side effects happen once | exactly one publish row after crash + resume |
 | Reconnects don't lose tokens | kill the API mid-answer, resume from last seq: 27 chars + 274 replayed = 301 exact |

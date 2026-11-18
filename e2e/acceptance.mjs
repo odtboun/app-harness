@@ -190,6 +190,7 @@ async function main() {
     return d.steps.some((s) => s.name === "generate" && s.status === "started");
   }, { label: "generate step to start" });
   await stopWorker();
+  const killedAt = Date.now();
   const afterKill = await a.getRun(studio.runId);
   check(
     "worker was killed mid-job (run is not terminal)",
@@ -203,10 +204,14 @@ async function main() {
     return d.run.status === "waiting" ? d : null;
   }, { timeout: 90_000, label: "run to resume after restart" });
   const planStep = resumed.steps.find((s) => s.name === "plan");
+  // The published resume number: time from SIGKILL to the run being picked up again.
+  // It is dominated by the lease TTL (LEASE_SECONDS, 30 by default) + the claim poll,
+  // not by process start — say so wherever this number is quoted.
+  const resumeMs = Date.now() - killedAt;
   check(
     "run resumed after a hard kill without replaying completed work",
     planStep?.status === "completed" && planStep?.attempt === 1,
-    `plan attempt=${planStep?.attempt}`
+    `plan attempt=${planStep?.attempt} · resumed in ${(resumeMs / 1000).toFixed(1)}s (lease ${process.env.LEASE_SECONDS ?? 30}s)`
   );
 
   // ── 4. human-in-the-loop gate ─────────────────────────────────────────────
