@@ -47,6 +47,8 @@ seed:
 
 e2e:
 	@npm --prefix packages/sdk run build
+	@cargo test --lib
+	@cargo test --test claim_fairness -- --test-threads=1
 	@node e2e/acceptance.mjs
 	@node e2e/workbench.mjs
 	@node e2e/stage0.mjs
