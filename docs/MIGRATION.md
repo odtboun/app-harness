@@ -196,6 +196,19 @@ That covers prompt-shaped products and media pipelines. It does **not** cover, y
 If your app needs one of those, the honest answer is "not this week", not "we'll make it fit". The
 robustness, isolation and billing work underneath is independent of which of these you use.
 
+## 6.5 A migration you can run before touching your app
+
+`examples/ios-minimal` is the three-call client, compiled and executed against a real
+deployment — sign in, stream a reply, record a conversion, read usage:
+
+```bash
+cd examples/ios-minimal
+LEFTSPIN_API=http://localhost:8080 LEFTSPIN_APP_KEY=pk_test_… swift run minimal
+```
+
+Run it first. If it prints a reply, the deployment, the keys and the network path are
+right, and any failure after that is your call site rather than the platform.
+
 ## 7. Things that will bite on the first run
 
 - **ATS.** `http://localhost:8080` in the simulator is fine; a deployed HTTPS URL is fine; a LAN IP is
