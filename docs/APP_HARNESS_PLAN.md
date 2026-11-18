@@ -1,12 +1,15 @@
 # App Harness — build plan
 
 > A build spec, written to be executed. If a requirement here isn't testable, it doesn't belong.
-> Repo: `leftspin-harness` (separate, public, **MIT**). Package: `app-harness`.
-> The paid runtime (`mobile-agent-backend`) is a separate product that implements two interfaces from
-> this package. The harness must be fully useful with **no account, no network, no runtime**.
+> **Terms after the rename:** this plan is the **Leftspin App SDK**'s (`leftspin-sdk`, MIT, CLI `leftspin`);
+> the string "harness" below means that library. The service it talks to is the **Leftspin App Harness**
+> (this repo, binary `harness`), and the hosted form is App Harness Cloud.
+> Repo: `leftspin-harness` (separate, public, **MIT**). Package: `leftspin-sdk`.
+> The App Harness (`mobile-agent-backend`) is a separate product that implements two interfaces from
+> this package. The App SDK must be fully useful with **no account, no network, no service**.
 >
-> Runtime side of that boundary: [`HARNESS_RUNTIME_CONTRACT.md`](HARNESS_RUNTIME_CONTRACT.md) — the run
-> API, the versioned app context artifact, and what must change in the runtime for it to execute *this*
+> App Harness side of that boundary: [`HARNESS_RUNTIME_CONTRACT.md`](HARNESS_RUNTIME_CONTRACT.md) — the run
+> API, the versioned app context artifact, and what must change in the App Harness for it to execute *this*
 > loop rather than a parallel one.
 
 ---
@@ -52,7 +55,7 @@ no repo tooling. Everything is a function of `(app context, user input, tools)`.
 **In:** the loop · streaming · the context packager · tool interface · 3 provider adapters · local
 SQLite journal · run records/metrics · `init/dev/run/eval/bench` CLI · remote adapter for the cloud runtime.
 
-**Out, deliberately** (each is either the runtime's job or a general-harness feature we reject):
+**Out, deliberately** (each is either the App Harness's job or a general-harness feature we reject):
 durability across machines · multi-tenancy · sandboxes/containers · quotas and billing · dashboards ·
 MCP client · RAG/vector store · context compaction · multi-agent orchestration · TUI · plugins.
 
@@ -102,7 +105,7 @@ leftspin/
 
 ---
 
-## 5. Interfaces (the contract the runtime also implements)
+## 5. Interfaces (the contract the App Harness also implements)
 
 ```ts
 export type Event =
@@ -192,11 +195,11 @@ than re-executed.
 `leftspin bench` (naive prompt layout vs harness, same model, N=100) printing the §8 table.
 *Accept:* bench output is reproducible within ±5% and reads from the run journal, not estimates.
 
-**M4 — remote adapter (2 days).** `HttpStore` + `RemoteHarness` against the runtime's
+**M4 — remote adapter (2 days).** `HttpStore` + `RemoteHarness` against the App Harness's
 `POST /v1/session` → `POST /v1/runs` → SSE. Same interfaces.
-*Accept:* the same app runs locally and against the runtime with a single config change.
+*Accept:* the same app runs locally and against the App Harness with a single config change.
 
-**M5 — npm publish (1 day).** `app-harness`, README whose first code block needs no account,
+**M5 — npm publish (1 day).** `leftspin-sdk`, README whose first code block needs no account,
 CI on Node 22, `npm pack` size < 200 kB.
 
 Total: ~3 weeks of focused work. Nothing after M2 is a prerequisite for a public release at M1+M2.
@@ -219,11 +222,11 @@ Same model, same prompts, **62% cheaper**. `bench` must reproduce this within ±
 ## 9. What the harness honestly cannot do (say it in the README)
 
 - **Survive a machine dying mid-run.** Local runs resume from SQLite on the same box; nothing survives
-  the box. That's the runtime's journal.
-- **Serve many tenants safely.** Isolation, quotas and fairness are the runtime's job; the harness is
+  the box. That's the App Harness's journal.
+- **Serve many tenants safely.** Isolation, quotas and fairness are the App Harness's job; the harness is
   single-tenant by construction.
 - **Run untrusted code.** There is no sandbox here and there won't be one; `runCode`-style tools are
-  delegated to a compute provider by the runtime.
+  delegated to a compute provider by the App Harness.
 - **Learn across users.** The outcome loop needs volume and cross-run data — runtime only.
 
 That list is the cloud's pitch, printed on the OSS page. It's not a weakness; it's the conversion path.
@@ -285,13 +288,13 @@ so cost and latency can be attributed per shape later.
 | Hermes | **Memory**: bounded (2.2k + 1.4k chars), curated, injected as a **frozen snapshot at session start** — explicitly to preserve the prefix cache; writes persist immediately but appear next session; `session_search` (FTS5) fills the gaps | A frozen, bounded per-user block + search behind a tool (§13/O4) | Memory as general-purpose prose |
 | Hermes | **Skills**: a catalog in the prompt with full `SKILL.md` loaded on demand; and the guidance that a skill is a *better home than memory* for facts a recurring run needs every time | Playbook catalog in the prefix, body loaded to the tail on demand, allowlisted per app (§13/O7) | SKILL.md tooling and conventions |
 | OpenClaw | Heartbeat's four guards: active hours, busy deferral, event wakes, flood guard, plus a `NO_REPLY` reply contract | The guards and "silence is a valid outcome", layered on the Hermes-style trigger in O6 | Channel and peer routing |
-| Cloudflare + Pi | **Lifecycle capability**: the harness owns the loop/transcript/inbox/tools; the *host* supplies storage + wake-ups, and the harness never schedules itself | Our `Store` **plus a `Wake` interface** (§14) so the same harness runs on a local timer or on the runtime's `wake_at` (§13/O12) | Running inside a Durable Object; their package topology |
+| Cloudflare + Pi | **Lifecycle capability**: the harness owns the loop/transcript/inbox/tools; the *host* supplies storage + wake-ups, and the harness never schedules itself | Our `Store` **plus a `Wake` interface** (§14) so the same harness runs on a local timer or on the App Harness's `wake_at` (§13/O12) | Running inside a Durable Object; their package topology |
 | Cloudflare + Pi | Harness tables namespaced (`pi_*`) inside the host's SQLite | Prefix any table the harness writes into a host database | Sharing the host's schema |
 | Cloudflare + Pi | **Inbox** of follow-ups and steers as a first-class structure, not new runs | An inbox on the run: mid-run user messages are steers, ordered and delivered between steps (O13) | Their transcript format |
 | Cloudflare + Pi | Exposes a **watch of session state** and refuses to pick the transport | `watch(runId)` as the primary surface; SSE, callbacks and WebSockets are all adapters on top | Choosing a wire protocol for the host |
-| Cloudflare + Pi | Harness is an **optional peer dependency**, experimental, one minor version pinned per host release | Version handshake: the runtime declares the harness majors it supports and refuses others (D13) | Peer-dep mechanics |
+| Cloudflare + Pi | Harness is an **optional peer dependency**, experimental, one minor version pinned per host release | Version handshake: the App Harness declares the harness majors it supports and refuses others (D13) | Peer-dep mechanics |
 | Both | Provider adapter normalises to one event stream | Our `Provider` interface (§5) | Their provider matrices |
-| OpenClaw | Sandbox **off by default**, optional backends | Default: no sandbox. Compute is the runtime's job | Bundling Docker/SSH sandboxes |
+| OpenClaw | Sandbox **off by default**, optional backends | Default: no sandbox. Compute is the App Harness's job | Bundling Docker/SSH sandboxes |
 
 Rejected outright: filesystem/bash/LSP tools, context compaction, plugin marketplaces, a long-lived
 daemon, and any notion of an agent *persona* (the app's voice lives in `app.md`, not in an identity file).
@@ -323,7 +326,7 @@ the run continues from Pi's re-opened storage.
 Three things worth taking:
 
 1. **The split is exactly ours, formalised.** Harness = loop + transcript + inbox + tools. Host = storage +
-   wake. That's `pi` + `PiHarness`, and it's our `app-harness` + the runtime. The difference: they
+   wake. That's `pi` + `PiHarness`, and it's our `leftspin-sdk` + the App Harness. The difference: they
    express the host contract as an interface. We should too (O12), because it's the thing that lets one
    harness run in three places: a laptop timer, a customer's Node process, our worker fleet.
 2. **The minimal durable-job shape is three fields.** Heartbeat while running, a due time, and completion
@@ -389,7 +392,7 @@ with a hard token budget and returns **text only**. It costs one tail block in t
 parent's context from ten tool results. No shared memory, no tool inheritance, no nesting.
 
 **O9 · The journal is the only state.** No in-memory session object survives a call. A run is a sequence of
-steps in SQLite (or the runtime's Postgres); resume = replay from the last completed step. That's why the
+steps in SQLite (or the App Harness's Postgres); resume = replay from the last completed step. That's why the
 same app runs locally and in the cloud with one config change.
 
 **O10 · Compute is a tool, never a feature.** `compute({class, cmd})` with backend config — no fs, no bash,
@@ -404,7 +407,7 @@ attributed to a cost change.
 **O12 · The harness declares what it needs; the host provides it.** No scheduler inside the harness. It
 requires exactly two capabilities from whatever runs it: a `Store` (durable event/step history) and a `Wake`
 (schedule a resume, heartbeat while working, clear when done). Local: a timer + SQLite. Customer's backend:
-their own. Runtime: a `wake_at` row and the worker fleet. This is the single interface that makes one
+their own. App Harness: a `wake_at` row and the worker fleet. This is the single interface that makes one
 harness run in three places, and it's what Cloudflare does with `PiHarness` inside a Durable Object —
 worth copying exactly, down to the three-field shape (heartbeat while running, due time, completion when
 idle). A harness that owns its own scheduler can't be embedded anywhere it doesn't control the clock.
@@ -470,7 +473,7 @@ export interface Harness {
   measure it in M1 and drop the user block.
 - If real apps have ≤8 tools, **O5 is unnecessary** — keep the simpler version and delete `load_tool`.
 - If no design partner wants proactive runs in the first two months, **O6 waits** — it's the only opinion
-  that requires the runtime to schedule anything.
+  that requires the App Harness to schedule anything.
 - If nobody embeds the harness in their own backend after three months, **O12 collapses to `Store`** — the
   `Wake` interface only earns its keep if the harness runs in a host we don't control.
 - If steers never appear in real apps, **O13 goes** — an inbox is only justified when runs are long enough

@@ -1,8 +1,10 @@
 # AGENTS.md — read this before changing anything
 
-You are working in **leftspin** (repo/crate name: `agentos`): a hosted runtime for mobile apps with AI
-features. It replaces the app's AI backend — model keys never reach the device, multi-step jobs survive
-app-close and deploys, every user is isolated, every action is auditable.
+You are working in the **Leftspin App Harness** (repo/crate name: `agentos`, binary `harness`): the
+self-hostable service behind mobile apps with AI features. It replaces the app's AI backend — model keys
+never reach the device, multi-step jobs survive app-close and deploys, every user is isolated, every
+action is auditable. This repo *is* the App Harness; the embedded library and its `leftspin` CLI are the
+App SDK.
 
 Rust runtime + Postgres + S3-compatible storage. TypeScript SDK, Swift package, Expo demo app.
 
@@ -18,7 +20,7 @@ Rust runtime + Postgres + S3-compatible storage. TypeScript SDK, Swift package, 
    numbered file; the migrator replays all of them.
 4. **Any query touching tenant data must run inside a scoped transaction** (`db::begin(pool, &tenant)`).
    RLS silently returns zero rows outside it — this bug has shipped four times in this repo.
-5. **Do not weaken the isolation walls**: the runtime connects as the non-superuser `agentos_app` role,
+5. **Do not weaken the isolation walls**: the App Harness connects as the non-superuser `agentos_app` role,
    and migrations/seed use `DATABASE_ADMIN_URL`. Keep it that way.
 6. **Don't invent capabilities.** See "Known gaps" below before promising anything to a user.
 
@@ -27,8 +29,8 @@ Rust runtime + Postgres + S3-compatible storage. TypeScript SDK, Swift package, 
 ```bash
 make setup          # once: database, bucket, dependencies
 make dev            # Postgres + MinIO + migrations + demo apps + API :8080 + worker + signal sink
-make e2e            # 39 runtime + 16 workbench + 72 stage-0 checks; must stay green
-leftspin doctor     # wiring check; --live also calls each model provider once
+make e2e            # 39 App Harness + 16 workbench + 72 stage-0 checks; must stay green
+harness doctor      # wiring check; --live also calls each model provider once
 ```
 
 Ports: API 8080 · Postgres 5432 · MinIO 9000/9001 · Metro 8081 · signal sink 8099.
@@ -44,6 +46,10 @@ for try await event in try await client.chat("hello") { print(event.delta ?? "")
 ```
 
 Details, including the ATS note for non-localhost URLs: `docs/IOS_CLIENT.md`.
+
+The operator binary is `harness` (`harness serve|worker|migrate|seed|doctor`). The crate, the Postgres
+database, the `agentos_app` role and the `agentos-artifacts` bucket keep their names on purpose — see
+"Internal naming debt" in `README.md`.
 
 ## Create an app on a deployment
 

@@ -1,16 +1,16 @@
 # Migrating an existing app backend to leftspin
 
 You are not rewriting the app. You are replacing the one call that reaches your AI backend with one
-call that reaches the runtime, and deleting the server that used to answer it.
+call that reaches the App Harness, and deleting the server that used to answer it.
 
-There is nothing app-specific in the CLI or the runtime: the same four primitives serve every app.
+There is nothing app-specific in the CLI or the App Harness: the same four primitives serve every app.
 Pick the row that matches your feature, and the migration is the same shape.
 
-> **No backend at all yet?** Then there is nothing to migrate — start with the runtime, which *is* the
+> **No backend at all yet?** Then there is nothing to migrate — start with the App Harness, which *is* the
 > backend: one container, `POST /v1/session` + `POST /v1/runs` + SSE, and the Swift SDK in
 > `packages/sdk-swift`. Add the models you need with `GET/POST /v1/models/{capability}`
 > (`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6). The one thing it cannot do yet is let the model call your
-> app's API mid-run: that is the App Harness (`app-harness`, MIT) running inside a Node service you
+> app's API mid-run: that is the App SDK (`leftspin-sdk`, MIT) running inside a Node service you
 > write. §0 of `leftspin-harness/docs/DEPLOY.md` has the side-by-side, and
 > `leftspin-harness/examples/server/` is that service in ~90 lines. Both share the same `leftspin/`
 > context directory, so moving from one to the other is a deployment change, not a rewrite.
@@ -214,6 +214,6 @@ right, and any failure after that is your call site rather than the platform.
 - **ATS.** `http://localhost:8080` in the simulator is fine; a deployed HTTPS URL is fine; a LAN IP is
   not without an exception. Use the deployment URL and you skip the problem.
 - **Quotas are real.** Default demo limits are low; `402 quota_exceeded` means config, not a bug.
-- **Model slugs drift.** If a run fails with a provider error, `leftspin doctor --live` shows which
+- **Model slugs drift.** If a run fails with a provider error, `harness doctor --live` shows which
   side is wrong in ten seconds.
 - **One app per app**, not one app per environment — for now, `-staging`/`-live` is two apps.

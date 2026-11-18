@@ -1,4 +1,4 @@
-# Deploying leftspin
+# Deploying the App Harness
 
 Three targets, one artifact. The image in `deploy/allinone/` contains Postgres, the API, the worker
 and the scheduler, so a single container is a complete backend with no external dependencies.
@@ -11,13 +11,13 @@ and the scheduler, so a single container is a complete backend with no external 
 
 ---
 
-## 0. From your laptop: `leftspin deploy`
+## 0. From your laptop: `harness deploy`
 
 If you have a host with an SSH key and a DNS record already pointing at it, this is the whole
 deploy — preflight, rsync, build, TLS, health check, and the admin key read back:
 
 ```bash
-leftspin deploy --host root@203.0.113.9 --domain api.example.com --email you@example.com
+harness deploy --host root@203.0.113.9 --domain api.example.com --email you@example.com
 ```
 
 It excludes `target/`, `node_modules/`, `.git/`, `.data/` and `.env`, so no secret leaves the
@@ -111,7 +111,7 @@ serves, so an app built against it does not change when you point it at producti
 
 ```bash
 export LEFTSPIN_API=https://<your-url>
-leftspin apps create --name "MyApp" --slug myapp --api $LEFTSPIN_API
+harness apps create --name "MyApp" --slug myapp --api $LEFTSPIN_API
 # → publishable pk_...  (goes in the app)    secret sk_... (stays on your machine)
 ```
 
@@ -122,7 +122,7 @@ Verify the deployment before you point an app at it:
 
 ```bash
 curl -s $LEFTSPIN_API/v1/health                      # {"ok":true,...}
-leftspin apps list --api $LEFTSPIN_API               # control plane reachable
+harness apps list --api $LEFTSPIN_API                # control plane reachable
 curl -N "$LEFTSPIN_API/v1/runs/<id>/events" -H "Authorization: Bearer <jwt>"   # SSE is not buffered
 ```
 
@@ -135,9 +135,9 @@ streaming is broken through that host, the run is not. Use polling (`?after=`) u
 
 1. Generates JWT/admin/artifact secrets and both database passwords into `/data/secrets.env`.
 2. `initdb` on first boot, starts Postgres, creates the database.
-3. Runs `agentos migrate` as the superuser, then rotates the `agentos_app` role's password to the
+3. Runs `harness migrate` as the superuser, then rotates the `agentos_app` role's password to the
    generated one — the migration's built-in development password never survives a real deploy.
-4. Starts `agentos serve --with-worker`: API, durable worker, and the schedule ticker in one process.
+4. Starts `harness serve --with-worker`: API, durable worker, and the schedule ticker in one process.
 
 State is `/data` (Postgres data directory + artifacts). Delete the volume and you have a clean box.
 
@@ -158,7 +158,7 @@ The container generates its secrets on first boot and keeps them in `/data/secre
 To rotate without an ssh session into a shell:
 
 ```bash
-docker compose -f compose.prod.yaml exec -T leftspin agentos secrets rotate --file /data/secrets.env
+docker compose -f compose.prod.yaml exec -T leftspin harness secrets rotate --file /data/secrets.env
 docker compose -f compose.prod.yaml restart leftspin
 ```
 

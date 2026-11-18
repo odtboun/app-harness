@@ -1,20 +1,27 @@
-# Harness ↔ runtime contract — one loop, two implementations
+# App SDK ↔ App Harness contract — one loop, two implementations
 
 > **Status: proposed.** Subordinate to [`OFFERINGS_AND_STACK.md`](OFFERINGS_AND_STACK.md) for the compute
 > model and to [`APP_HARNESS_PLAN.md`](APP_HARNESS_PLAN.md) for the harness's own design. **Authoritative
-> for one thing:** the HTTP and artifact contract between `app-harness` (separate MIT repo,
-> `odtboun/leftspin-harness`) and this runtime. Where this document and the code disagree, one of them is
+> for one thing:** the HTTP and artifact contract between `leftspin-sdk` (separate MIT repo,
+> `odtboun/leftspin-harness`) and this service. Where this document and the code disagree, one of them is
 > a bug — name it in a PR rather than picking a side in chat.
 >
 > Companions: [`EXECUTION_ENVIRONMENTS.md`](EXECUTION_ENVIRONMENTS.md) (three runtimes, A/B/C),
 > [`ARCHITECTURE.md`](ARCHITECTURE.md) (engine semantics), [`ARCHITECTURE_STAGES.md`](ARCHITECTURE_STAGES.md)
 > (stage topology), [`OSS_BOUNDARY.md`](OSS_BOUNDARY.md) (licence split).
+>
+> **Terms after the rename.** The product in this repo is the **Leftspin App Harness** (binary
+> `harness`, operator commands `harness serve|worker|migrate|seed|doctor`). The library that supplies the
+> loop is the **Leftspin App SDK** (`leftspin-sdk`, MIT, `odtboun/leftspin-sdk`); this document still
+> calls it "the harness" because that is its role in the contract. "This runtime" means the App Harness
+> service, and "runtime A/B/C" are the execution environments of `EXECUTION_ENVIRONMENTS.md`, not the
+> product.
 
 ---
 
 ## 0. The decision, in one paragraph
 
-The **harness is the spec and the loop**; this runtime is **one implementation of that spec** plus the
+The **harness is the spec and the loop**; the App Harness is **one implementation of that spec** plus the
 four things a laptop cannot have — a journal that survives the machine, isolation you can prove,
 metering, and compute. Every level of the product runs the *same* loop on the *same* contract; the level
 is how much envelope a customer buys. The consequence is uncomfortable and it is the point of this
@@ -46,7 +53,7 @@ process between the phone and the engine would add a hop, a second failure domai
 where the prompt is assembled. The harness is (a) the OSS on-ramp, (b) the local eval/dev loop, (c) the
 reference implementation the Rust one is checked against.
 
-| Owned by the harness (the spec) | Owned by this runtime (the envelope) |
+| Owned by the harness (the spec) | Owned by the App Harness (the envelope) |
 |---|---|
 | what a run *is*: shape, budget, steps, terminal event | where a run lives: Postgres journal, leases, fencing |
 | prompt packaging rules + the prefix hash | storing the context artifact and which version ran |
@@ -61,7 +68,7 @@ reference implementation the Rust one is checked against.
 ### 2.1 App context as a versioned, immutable artifact
 
 Today an app's prompting is a mutable JSON blob (`apps.config`) plus three hardcoded workflow defaults.
-Replace that with an artifact the harness can produce and the runtime can execute:
+Replace that with an artifact the harness can produce and the App Harness can execute:
 
 ```jsonc
 // POST /v1/admin/apps/:id/contexts   (x-secret-key)
@@ -92,7 +99,7 @@ prefix cannot be cached by construction, and the OSS directory format has no pat
 
 ### 2.2 The packaged prefix (the packager is a spec, and it must be pure)
 
-Given `(context version, user block, input)` the runtime must produce, **server-side**:
+Given `(context version, user block, input)` the App Harness must produce, **server-side**:
 
 ```jsonc
 {
@@ -115,7 +122,7 @@ Conventions, identical to `src/context/packager.ts` in the harness:
 
 > **Packaging is server-side, always.** A client-supplied prefix would let two clients with a stale copy
 > produce two cache entries for one app, and it would let an app inject whatever prompt it likes into a
-> run the operator is billed for. The client sends the tail; the runtime owns the prefix.
+> run the operator is billed for. The client sends the tail; the App Harness owns the prefix.
 
 **Which implementation is production:** the Rust one. The TypeScript one stays the reference and the
 local dev loop, and both are held to the same fixtures (§6). Two implementations is the cost of shipping
@@ -173,7 +180,7 @@ not exist anywhere in `crates/agentos/src` (§5.3).
 estimate from a price table; `provider_cost_usd` is what the provider says it will bill (OpenRouter
 returns `usage.cost`; Anthropic and OpenAI do not return a receipt at all). The harness surfaces both
 (`metrics.costUsd`, `metrics.providerCostUsd`) and keeps "absent" distinct from zero, because on a router
-the two numbers diverge the moment it picks a different vendor. The runtime reports the estimate today;
+the two numbers diverge the moment it picks a different vendor. The App Harness reports the estimate today;
 adding the receipt is a column on `usage_records` and a field here, not a semantic change — record it as
 a follow-up rather than silently pretending the estimate is the bill.
 
@@ -212,7 +219,7 @@ handle (`cred_…`). The value appears in no app context, no model call and no j
 records `${tool, args, credential_handle}` and nothing else. A step whose args would contain a secret is a
 bug in the step, not a redaction problem — redaction is a filter that must be right on every write, and
 the journal is append-only, so being wrong once is permanent. Secret values live in an encrypted store,
-are resolved at call time by the runtime, and are injected by an egress proxy outside the workload; the
+are resolved at call time by the App Harness, and are injected by an egress proxy outside the workload; the
 run never holds them. The reason is one sentence: a prompt-injected or replayed run that holds a token can
 exfiltrate it, and an append-only journal makes the leak permanent.
 
@@ -233,7 +240,7 @@ passes the session JWT to a third party is a regression against this document.
 **Normative documents:** `leftspin-harness/docs/MEDIA.md` (attachments, tail placement, cost units) and
 `leftspin-harness/docs/MODEL_BINDINGS.md` (how a model is *selected and called*: one executor plus a
 table of declarative bindings, so any model with any modality in or out is a config row). Field names, tail block format, capability
-matrix, cost units and error codes live there and this section only records what the runtime must do
+matrix, cost units and error codes live there and this section only records what the App Harness must do
 differently. Do not re-specify shapes here; if the two disagree, the harness document wins.
 
 The rule that makes media fit — **bytes never enter the prefix** — is already the reason memory was moved
@@ -274,7 +281,7 @@ it is why generation is a workflow step rather than an HTTP call inside the requ
 
 **Video in is Fal's job, and the user turn never carries a chat video part.** Fal accepts video in two
 shapes: *understanding* (`fal-ai/video-understanding`, `{video_url, prompt}` → `{output}`) and
-*video-to-video* (Kling/Wan/LTX-2, `{prompt, video_url}`). Both need a reachable URL: the runtime mints a
+*video-to-video* (Kling/Wan/LTX-2, `{prompt, video_url}`). Both need a reachable URL: the App Harness mints a
 **presigned GET** on the deployment's own bucket (`S3_PUBLIC_ENDPOINT` when that bucket is only reachable
 inside the network) at the moment the step executes, and falls back to its own signed artifact URL where the
 blob backend cannot presign (the filesystem driver). Bytes stay where they already are — read-only, expiring,
@@ -307,7 +314,7 @@ hydrated from the content-addressed store into a per-session machine, the work r
 flushed back, and the machine is destroyed at run end: nothing authoritative lives on it, so a lost or
 leaked machine leaks a copy of state the store already owns, and a crash costs a re-hydrate rather than a
 recovery. Credentials reach the machine the same way they reach any other tool — as a handle resolved by
-the egress proxy (§2.5.1), never as a value in the workspace. **The runtime does not build hypervisors**;
+the egress proxy (§2.5.1), never as a value in the workspace. **The App Harness does not build hypervisors**;
 it owns leases, hydration, cost attribution and the record of what touched which machine.
 
 Reference backend: `docs/BOAT_FOR_MOBILE.md`. maritime ephemeral pricing is $0.0055/vCPU-hour +
@@ -341,17 +348,17 @@ journal. The seam for L3 should still exist as a stub — one tool named `comput
 
 ---
 
-### 3.1 What the harness now does that the runtime deliberately does not
+### 3.1 What the App SDK does that the App Harness deliberately does not
 
 The harness gained four behaviours from its first real integration (an iOS app on
 `translateai/backend-harness`, `HARNESS_FEEDBACK.md`). Two are conformance surface and two are
 harness-only, and the difference matters when reading a bug report from either side:
 
-| Behaviour | Harness | Runtime | Why |
+| Behaviour | App SDK | App Harness | Why |
 |---|---|---|---|
 | The run's user on every tool context (`ctx.user`) | yes | yes, by construction — a run belongs to a user | in-process libraries need it in the context; a hosted runtime gets it from the row |
 | The provider's receipt beside the estimate | yes (`providerCostUsd`) | not yet (estimate only) | a column on `usage_records`, listed above |
-| `contract` — state a JSON Schema in the tail, validate, one repair, then fail closed | yes (`contract_invalid`) | **no** | it is a prompt-shaping decision inside the loop; the runtime packs and meters, and a workflow that wants structure asks for it in its own step |
+| `contract` — state a JSON Schema in the tail, validate, one repair, then fail closed | yes (`contract_invalid`) | **no** | it is a prompt-shaping decision inside the loop; the App Harness packs and meters, and a workflow that wants structure asks for it in its own step |
 | Orphan-intent resolution on resume (an intent with no step record is reconciled before the model is asked anything) | yes | **verify** — the engine leases and fences steps, so the shape differs; the property to check is the same: a run must never report success while an effect of unknown outcome sits in its journal | different journals, same invariant |
 
 Everything in §2.2 and §2.4 — the packing order, the three hashes, the counters — stays conformance
@@ -419,7 +426,7 @@ Rules that make it useful rather than decorative:
 - **Journal ordering**, including the crash cases: kill after intent, after effect, after result — the four
   windows in `leftspin-harness/ARCHITECTURE.md` §3.
 - **Cost arithmetic** from a fixed usage payload, so a pricing change shows up as a fixture diff.
-- Coverage over the shared subset only. The runtime is allowed to be more (approvals, artifacts, leases,
+- Coverage over the shared subset only. The App Harness is allowed to be more (approvals, artifacts, leases,
   ledger); the suite must not force either side down to the other's feature set.
 
 First six cases worth writing: T1 extract (no tools), T3 converse (user block), T4 plan (2 tool rounds),
@@ -427,7 +434,7 @@ T6 transact (unreconcilable + crash), O5 `load_tool` with 9 declared tools, and 
 must change the hash.
 
 **Case 1 is already real, without the fixture directory.** `leftspin push` (harness) loads
-`leftspin/`, normalises it and posts the spec; the runtime packs it independently in
+`leftspin/`, normalises it and posts the spec; the App Harness packs it independently in
 `crates/agentos/src/prompt.rs`. On the `wander` fixture both sides report prefix
 `9af73a0f14e6762af6647f4e7631b24544a330c4b6f0569e37aca705bd226931` and 297 estimated tokens, and the
 run records that same hash. Two independent implementations of the same rules, one hash — which is the
@@ -442,7 +449,7 @@ journal ordering; those are not covered yet.
   cost stays $0–20; no new service, no queue, no cache server, no sandbox.
 - **The engine's durability model.** Leases, fencing, `claim_run()`, RLS and the ledger are correct as
   built; this contract sits on top of them.
-- **The licence split.** `OSS_BOUNDARY.md` covers this repo (Apache-2.0 adoption surface / BSL runtime).
+- **The licence split.** `OSS_BOUNDARY.md` covers this repo (Apache-2.0 for the harness core and the API clients, MIT for the SDK).
   The harness is a separate MIT repo, and that document now carries the row and reserves the word
   "harness" for the package (see §8.2).
 
@@ -454,7 +461,7 @@ journal ordering; those are not covered yet.
 |---|---|---|---|
 | 1 | Per-app provider credentials | (a) our key, resold per token; (b) BYO key per app, encrypted with rotation; (c) both, per-plan | the first customer who asks "whose OpenAI bill is this?" — decide before L1 has two tenants |
 | 2 | Licence row for the harness repo | **Resolved.** `OSS_BOUNDARY.md` §3 now has the MIT row for `odtboun/leftspin-harness`, and "harness" is reserved for the package — its `scripts/` row no longer says "Dev/CI harness" | — |
-| 3 | How `leftspin/` reaches the runtime | **Resolved for push:** `leftspin push --api <url> --app <id> --secret-key sk_…` parses the directory and posts normalised JSON to `POST /v1/admin/apps/:id/context`; the runtime never parses YAML. Pull-from-git remains future work | — |
+| 3 | How `leftspin/` reaches the App Harness | **Resolved for push:** `leftspin push --api <url> --app <id> --secret-key sk_…` parses the directory and posts normalised JSON to `POST /v1/admin/apps/:id/context`; the App Harness never parses YAML. Pull-from-git remains future work | — |
 | 4 | Does `studio_job` stay a workflow | keep (provider-async media semantics), or express it as a context + a `generate_media` tool | after item 5 lands and one media app runs the context path |
 | 5 | Where `reconcile()` lives for L2 | app-side (the customer implements it, as in the harness) or operator-side per tool kind | the first `unreconcilable` tool in a paying app |
 
@@ -470,7 +477,7 @@ journal ordering; those are not covered yet.
 | BYOC | nothing in this document | their bill | — |
 
 The honest summary: **items 1–4 are free in infrastructure and cheap in time (~a week), and they are what
-make the cache claim true. Item 5 is the expensive one** — the runtime has no tool calling at all today
+make the cache claim true. Item 5 is the expensive one** — the App Harness has no tool calling at all today
 (`LlmRequest` carries no `tools`, the provider adapter ignores `tool_calls`), so it is new capability
 rather than a port. Everything after item 4 is a consequence of item 5.
 
@@ -487,4 +494,4 @@ technical buyer's questions.
 - `leftspin-harness/src/context/packager.ts` — the reference packager (§2.2 is a description of it).
 - `leftspin-harness/src/loop/tools.ts` — idempotency key and the three modes (§2.5).
 - `leftspin-harness/src/remote/client.ts` — the client side of §2.3/§2.4, and `mapEvent` as the escape
-  hatch when the runtime's event vocabulary changes.
+  hatch when the App Harness event vocabulary changes.
