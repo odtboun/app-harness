@@ -191,7 +191,7 @@ ledger with `actor=admin`, so the audit trail covers the control plane too, not 
 One image is a complete backend (Postgres + API + worker + scheduler):
 
 ```bash
-make deploy-image                 # or: docker build -f deploy/allinone/Dockerfile -t leftspin:allinone .
+make deploy-image                 # or: docker build -f deploy/allinone/Dockerfile -t app-harness:allinone .
 make deploy-local                 # run it on :8090 with demo apps, mock models
 
 # maritime.sh (~$1-2/mo, public HTTPS, sleeps when idle)
@@ -265,10 +265,10 @@ Client routes take `Authorization: Bearer <user JWT>`; admin routes take `x-secr
 ## SDK
 
 ```ts
-import { AgentOS } from "@agentos/sdk";
+import { LeftspinClient } from "leftspin-client";
 import { fetch as expoFetch } from "expo/fetch"; // streaming in React Native
 
-const api = new AgentOS({ baseUrl: "http://localhost:8080", appKey: PUBLISHABLE_KEY, fetchImpl: expoFetch });
+const api = new LeftspinClient({ baseUrl: "http://localhost:8080", appKey: PUBLISHABLE_KEY, fetchImpl: expoFetch });
 const session = await api.session("user-42", { meta: { source: "tiktok" } });
 
 // streaming chat — yields { seq, type, data } until stream.end
@@ -361,7 +361,7 @@ crates/agentos/          Rust crate `agentos`, binary `harness`: API + worker, e
   src/workflows/         chat · studio_job · subscription_audit
   src/providers/         LLM (OpenRouter/mock) · media (fal/mock) · PNG encoder
   migrations/            schema, roles + RLS policies, dispatcher functions
-packages/sdk/            @agentos/sdk (TypeScript)
+packages/client-ts/            leftspin-client (TypeScript)
 packages/client-swift/   LeftspinClient Swift package (iOS/macOS)
 apps/demo-mobile/        Expo app (iOS + Android + web)
 e2e/                     acceptance suite + container smoke test

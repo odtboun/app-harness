@@ -1,6 +1,6 @@
 # LeftspinClient (Swift)
 
-The iOS/macOS API client for the Leftspin App Harness — the self-hostable service, or App Harness Cloud. Calls the same HTTP API as `@agentos/sdk`, with no dependencies — just Foundation + URLSession.
+The iOS/macOS API client for the Leftspin App Harness — the self-hostable service, or App Harness Cloud. Calls the same HTTP API as `leftspin-client`, with no dependencies — just Foundation + URLSession.
 Apache-2.0; the embedded `leftspin-sdk` library is the MIT package, this is the thin client.
 
 ```swift
