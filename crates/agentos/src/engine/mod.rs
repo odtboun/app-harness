@@ -243,8 +243,10 @@ impl RunCtx {
     }
 
     async fn commit_step<T: Serialize>(&self, name: &str, value: &T) -> Result<(), AppError> {
-        let value = serde_json::to_value(value)
-            .map_err(|e| AppError::Other(anyhow::anyhow!("serialize step {name}: {e}")))?;
+        let value = crate::redact::value(
+            &serde_json::to_value(value)
+                .map_err(|e| AppError::Other(anyhow::anyhow!("serialize step {name}: {e}")))?,
+        );
         let mut tx = db::begin(&self.pool, &self.tenant).await?;
         // upsert, not update: an approval decision commits a step that was never
         // `mark_step_started` (the run was suspended, not executing). A blind UPDATE
@@ -270,6 +272,8 @@ impl RunCtx {
     }
 
     async fn fail_step(&self, name: &str, error: &str) -> Result<(), AppError> {
+        // provider errors are the usual place a key leaks (a URL with a token in it)
+        let error = crate::redact::text(error);
         let mut tx = db::begin(&self.pool, &self.tenant).await?;
         sqlx::query(
             "update run_steps set status='failed', error=$3, finished_at=now()
