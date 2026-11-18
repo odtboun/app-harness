@@ -6,7 +6,7 @@ never reach the device, multi-step jobs survive app-close and deploys, every use
 action is auditable. This repo *is* the App Harness; the embedded library and its `leftspin` CLI are the
 App SDK.
 
-Rust runtime + Postgres + S3-compatible storage. TypeScript SDK, Swift package, Expo demo app.
+Rust service + Postgres + S3-compatible storage. TypeScript SDK, Swift package, Expo demo app.
 
 ---
 
