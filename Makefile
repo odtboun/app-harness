@@ -51,6 +51,14 @@ e2e:
 	@node e2e/workbench.mjs
 	@node e2e/stage0.mjs
 
+# ── checks that CI runs, so they can run before a push ───────────────────────
+lint:
+	@rustup update stable --no-self-update >/dev/null 2>&1 || true
+	@cargo fmt --all -- --check
+	@cargo clippy --all-targets -- -D warnings
+	@npm --prefix packages/sdk run build
+	@echo "fmt + clippy + types ok ($(shell rustc --version | cut -d' ' -f2))"
+
 # ── deployment ───────────────────────────────────────────────────────────────
 deploy-image:
 	@docker build -f deploy/allinone/Dockerfile -t leftspin:allinone .
