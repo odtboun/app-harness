@@ -10,6 +10,7 @@ pub mod prompt;
 pub mod providers;
 pub mod push;
 pub mod redact;
+pub mod secrets;
 pub mod seed;
 pub mod signals;
 pub mod state;

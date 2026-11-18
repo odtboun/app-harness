@@ -66,6 +66,27 @@ enum Command {
         #[command(flatten)]
         args: agentos::workbench::LedgerArgs,
     },
+    /// Rotate the deployment's own secrets (JWT, artifact signing, admin key, db password)
+    Secrets {
+        #[command(subcommand)]
+        cmd: SecretsCmd,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum SecretsCmd {
+    /// Rewrite the secrets file atomically; the new values apply on the next start
+    Rotate {
+        /// Defaults to $SECRETS_FILE, then /data/secrets.env
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+        /// Keep the control-plane key (rotating it mid-incident locks you out)
+        #[arg(long)]
+        keep_admin: bool,
+        /// Also rotate the agentos_app database password (needs DATABASE_ADMIN_URL)
+        #[arg(long)]
+        rotate_db: bool,
+    },
 }
 
 #[tokio::main]
@@ -83,6 +104,37 @@ async fn main() -> anyhow::Result<()> {
 
     let api = cli.api.clone();
     match cli.command {
+        Command::Secrets { cmd } => match cmd {
+            SecretsCmd::Rotate {
+                file,
+                keep_admin,
+                rotate_db,
+            } => {
+                let file = file.unwrap_or_else(agentos::secrets::default_path);
+                let report = agentos::secrets::rotate(agentos::secrets::RotateOptions {
+                    file: file.clone(),
+                    keep_admin,
+                    rotate_db,
+                })
+                .await?;
+                println!(
+                    "rotated {} in {}",
+                    report.rotated.join(", "),
+                    file.display()
+                );
+                if !report.kept.is_empty() {
+                    println!("kept {}", report.kept.join(", "));
+                }
+                if let Some(key) = report.admin_key {
+                    // printed once, on purpose: it is not recoverable from the file
+                    // without a shell on the box
+                    println!("new ADMIN_KEY (save it now): {key}");
+                }
+                if report.restart_required {
+                    println!("restart the process to apply: docker restart <container>");
+                }
+            }
+        },
         Command::Migrate => {
             let url =
                 std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
