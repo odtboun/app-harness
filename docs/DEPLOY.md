@@ -131,10 +131,85 @@ therefore starts in dev mode, and a deployed box cannot forget to configure itse
 
 ## Backups
 
-Postgres is inside the container, so back it up like any database:
+Postgres is inside the container, so a backup is a dump plus somewhere to put it. Two scripts do the work;
+both run on the host, both are safe to run by hand, and the nightly job is a timer around them:
 
 ```bash
-docker exec <container> su postgres -c "pg_dump leftspin" | gzip > leftspin-$(date +%F).sql.gz
+scripts/backup.sh          # dump, then offload if a target is configured
+scripts/restore-drill.sh   # restore the newest dump into a scratch DB, print row counts
 ```
 
-Do a restore drill before the first paying customer; an untested backup is a wish.
+Both run from the repo checkout on the host. On the VPS path (`/opt/leftspin`) that is
+`/opt/leftspin/scripts/backup.sh` if the checkout was copied whole; adjust the paths below to wherever it
+actually lives.
+
+**`backup.sh`** runs `pg_dump -Fc` (custom format: already compressed, restorable per table) into
+`$BACKUP_DIR/leftspin-<UTC timestamp>.dump` — a directory outside the container's `/data` volume, because a
+dump stored on the volume it is meant to survive protects nothing. It then proves the archive is readable
+(`pg_restore -l`, at least 10 entries) and refuses to report success otherwise.
+
+It reads `DATABASE_ADMIN_URL` (falling back to `DATABASE_URL`) and `BACKUP_DIR` (default `.data/backups`),
+and keeps the newest `BACKUP_KEEP` dumps (default 14). The host needs `postgresql-client` at least as new as
+the server: the script detects the mismatch, prefers a version-matched Homebrew binary when one exists
+(`/opt/homebrew/opt/postgresql@16/bin/pg_dump`), and otherwise exits with the exact package to install.
+Inside the container the same dump is available without a host client:
+
+```bash
+docker compose -f compose.prod.yaml exec -T leftspin sh -c \
+  'su postgres -c "pg_dump -Fc -d leftspin"' > leftspin-$(date -u +%Y%m%dT%H%M%SZ).dump
+```
+
+If `BACKUP_S3_URL` is set (`s3://bucket/prefix`), the dump is uploaded with `aws s3 cp` using the host's own
+credential chain, then verified by size and, for single-part uploads, by ETag/MD5; `BACKUP_CLEANUP=1`
+deletes the local copy only after that verification. With no target configured the backup is one disk
+failure away from not existing — configure it before the first customer.
+
+**Nightly timer.** systemd, on the box that runs the deployment:
+
+```ini
+# /etc/systemd/system/leftspin-backup.service
+# (paths are examples; use the checkout's real location)
+[Unit]
+Description=leftspin database backup
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/leftspin/scripts/backup.sh
+```
+
+```ini
+# /etc/systemd/system/leftspin-backup.timer
+[Unit]
+Description=nightly leftspin backup
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl enable --now leftspin-backup.timer
+systemctl list-timers leftspin-backup.timer     # next run, last run, last result
+```
+
+`Persistent=true` matters: a box that was asleep or rebooting at 03:15 runs the backup when it comes back
+rather than skipping the night. cron works the same way if the host already uses it —
+`15 3 * * * /opt/leftspin/scripts/backup.sh` — but the timer is preferred because the result lands in
+`systemctl` instead of a mail spool nobody reads.
+
+**`restore-drill.sh`** takes the newest dump, restores it into a scratch database
+(`<db>_drill_<pid>`, dropped on exit), asserts that `runs`, `ledger` and `usage_records` exist, prints the
+`ledger` row count and the newest chain hash (an empty hash means the audit trail did not survive). It is the
+only thing that proves the dump is restorable: `pg_dump` succeeding means the file was written, not that it
+can be loaded, and a schema migration that lands between dump and restore is exactly the case a drill
+catches.
+
+**An untested backup is a wish.** Run `restore-drill.sh` before the first paying customer, and after any
+migration that changes a table the drill counts. If it prints zeros, the deployment has no backups,
+whatever the directory listing says. This is the same rule as PITR in
+[`ARCHITECTURE_STAGES.md`](ARCHITECTURE_STAGES.md) §2: durability is not replication, and a backup is not
+a backup until it has been restored.

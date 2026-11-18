@@ -1,4 +1,4 @@
-.PHONY: link-cli help setup dev stop seed migrate build test-swift e2e e2e-workbench e2e-docker doctor clean-reset ios android up down logs keys docker-keys
+.PHONY: link-cli help setup dev stop seed migrate build test-swift e2e e2e-workbench e2e-stage0 e2e-docker smoke doctor clean-reset ios android up down logs keys docker-keys backup drill
 
 help:
 	@echo "first run:   make setup && make dev"
@@ -81,6 +81,17 @@ e2e-workbench:
 
 e2e-stage0:
 	@node e2e/stage0.mjs
+
+# Against a deployed URL, not localhost: AGENTOS_API=https://… ADMIN_KEY=… make smoke
+smoke:
+	@test -n "$$AGENTOS_API" || (echo "AGENTOS_API is required (the deployment base URL)" && exit 1)
+	@node e2e/smoke.mjs
+
+backup:
+	@./scripts/backup.sh
+
+drill:
+	@./scripts/restore-drill.sh
 
 e2e-docker:
 	@npm --prefix packages/sdk run build
