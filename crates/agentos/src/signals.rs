@@ -70,6 +70,7 @@ pub async fn insert_event(
     payload: Value,
     source: &str,
 ) -> Result<bool, AppError> {
+    let payload = crate::redact::value(&payload);
     let mut tx = db::begin(pool, tenant).await?;
     let inserted = sqlx::query(
         "insert into conversion_events (app_id, user_id, run_id, name, dedup_key, payload, source)

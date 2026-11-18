@@ -120,6 +120,8 @@ pub async fn emit_event(
     event_type: &str,
     data: Value,
 ) -> Result<i32, crate::AppError> {
+    // The journal is append-only by trigger: a secret written here is permanent.
+    let data = crate::redact::value(&data);
     let mut tx = begin(pool, tenant).await?;
     let seq: i32 = sqlx::query_scalar(
         "insert into run_events (run_id, app_id, user_id, seq, type, data)
@@ -154,6 +156,7 @@ pub async fn ledger_append(
     resource: &str,
     detail: Value,
 ) -> Result<(), crate::AppError> {
+    let detail = crate::redact::value(&detail);
     // The hash chain is per APP, but reads under RLS are scoped to one user. Reading
     // the previous hash in user scope would build one interleaved chain per user and
     // make app-wide verification impossible, so the append runs in app scope: the

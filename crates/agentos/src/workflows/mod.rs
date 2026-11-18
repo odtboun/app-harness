@@ -220,6 +220,7 @@ pub async fn apply_side_effect(
     idempotency_key: &str,
     result: Value,
 ) -> Result<(bool, Value), AppError> {
+    let result = crate::redact::value(&result);
     let mut tx = db::begin(&io.pool, &io.tenant).await?;
     let inserted: Option<(Uuid, Value)> = sqlx::query_as(
         "insert into side_effects (app_id, user_id, run_id, kind, idempotency_key, status, result)

@@ -125,6 +125,8 @@ async fn execute(
             let cache_read = ctx.cache_read_tokens;
             let cache_write = ctx.cache_write_tokens;
 
+            // the run's output is journaled forever; scrub it at the boundary
+            let output = crate::redact::value(&output);
             let mut tx = db::begin(&state.pool, &tenant).await?;
             let updated = sqlx::query(
                 "update runs set status = 'completed', output = $3, finished_at = now(),
