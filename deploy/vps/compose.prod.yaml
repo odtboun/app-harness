@@ -8,7 +8,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/allinone/Dockerfile
-    image: ${LEFTSPIN_IMAGE:-leftspin:allinone}
+    image: ${LEFTSPIN_IMAGE:-app-harness:allinone}
     restart: unless-stopped
     env_file: .env
     environment:

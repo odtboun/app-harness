@@ -1,7 +1,7 @@
 # All-in-one image: Postgres 16 + API + worker in one container, one port.
 #
-#   docker build -f deploy/allinone/Dockerfile -t leftspin:allinone .
-#   docker run -p 8080:8080 -v leftspin-data:/data leftspin:allinone
+#   docker build -f deploy/allinone/Dockerfile -t app-harness:allinone .
+#   docker run -p 8080:8080 -v leftspin-data:/data app-harness:allinone
 #
 # Secrets are generated on first boot and kept in /data, so a container restart does
 # not invalidate sessions. To pin them, pass JWT_SECRET / ADMIN_KEY /

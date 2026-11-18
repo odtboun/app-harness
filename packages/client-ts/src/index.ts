@@ -1,5 +1,5 @@
 /**
- * AgentOS mobile SDK.
+ * LeftspinClient mobile SDK.
  *
  * The device only ever holds a publishable key + a short-lived user token. Provider
  * keys, prompts, guardrails, and job logic live server-side, which is the point:
@@ -70,12 +70,12 @@ export interface Approval {
   payload: Json;
 }
 
-export class AgentOSError extends Error {
+export class LeftspinError extends Error {
   code: string;
   status: number;
   constructor(status: number, code: string, message: string) {
     super(message);
-    this.name = "AgentOSError";
+    this.name = "LeftspinError";
     this.status = status;
     this.code = code;
   }
@@ -122,7 +122,7 @@ function createSseParser(onEvent: (e: RunEvent) => void) {
   };
 }
 
-export class AgentOS {
+export class LeftspinClient {
   readonly baseUrl: string;
   readonly appKey: string;
   private fetchImpl: typeof fetch;
@@ -175,11 +175,11 @@ export class AgentOS {
     try {
       json = text ? JSON.parse(text) : {};
     } catch {
-      throw new AgentOSError(res.status, "bad_response", text.slice(0, 200));
+      throw new LeftspinError(res.status, "bad_response", text.slice(0, 200));
     }
     if (!res.ok) {
       const err = json?.error ?? {};
-      throw new AgentOSError(res.status, err.code ?? "error", err.message ?? "request failed");
+      throw new LeftspinError(res.status, err.code ?? "error", err.message ?? "request failed");
     }
     return snakeToCamel(json);
   }
@@ -191,14 +191,14 @@ export class AgentOS {
 }
 
 export class Session {
-  private client: AgentOS;
+  private client: LeftspinClient;
   readonly token: string;
   readonly expiresAt: number;
   readonly user: { id: string; externalId: string };
   readonly app: SessionInfo["app"];
   readonly runtime: SessionInfo["runtime"];
 
-  constructor(client: AgentOS, info: SessionInfo) {
+  constructor(client: LeftspinClient, info: SessionInfo) {
     this.client = client;
     this.token = info.token;
     this.expiresAt = info.expiresAt;
@@ -318,8 +318,8 @@ export class Session {
       `${this.baseUrl}/v1/runs/${runId}/events?${params.toString()}`,
       { headers: this.headers(), signal: options.signal }
     );
-    if (!res.ok) throw new AgentOSError(res.status, "stream_failed", await res.text());
-    if (!res.body) throw new AgentOSError(500, "no_stream", "streaming not supported by this fetch");
+    if (!res.ok) throw new LeftspinError(res.status, "stream_failed", await res.text());
+    if (!res.body) throw new LeftspinError(500, "no_stream", "streaming not supported by this fetch");
 
     const queue: RunEvent[] = [];
     const waiters: (() => void)[] = [];

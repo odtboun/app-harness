@@ -16,7 +16,7 @@ import {
 import { StatusBar } from "expo-status-bar";
 import { fetch as expoFetch } from "expo/fetch";
 import * as Notifications from "expo-notifications";
-import { AgentOS, Session } from "@agentos/sdk";
+import { LeftspinClient, Session } from "leftspin-client";
 
 // ── config ────────────────────────────────────────────────────────────────────
 const API_URL = process.env.EXPO_PUBLIC_AGENTOS_URL ?? "http://localhost:8080";
@@ -129,7 +129,7 @@ export default function App() {
     setConnecting(true);
     setError(null);
     try {
-      const client = new AgentOS({
+      const client = new LeftspinClient({
         baseUrl: API_URL,
         appKey: app.key,
         fetchImpl: expoFetch as unknown as typeof fetch,

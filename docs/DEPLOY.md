@@ -97,9 +97,9 @@ Point an A record at the host before running: Caddy needs the domain to resolve.
 ## 3. Your laptop
 
 ```bash
-docker build -f deploy/allinone/Dockerfile -t leftspin:allinone .
+docker build -f deploy/allinone/Dockerfile -t app-harness:allinone .
 docker run --rm -p 8080:8080 -v leftspin-data:/data \
-  -e LLM_PROVIDER=mock -e LEFTSPIN_SEED_DEMO=1 leftspin:allinone
+  -e LLM_PROVIDER=mock -e LEFTSPIN_SEED_DEMO=1 app-harness:allinone
 ```
 
 That is a complete backend with fake models on `http://localhost:8080` — the same API a deployed box

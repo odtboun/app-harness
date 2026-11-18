@@ -63,12 +63,12 @@ lint:
 
 # ── deployment ───────────────────────────────────────────────────────────────
 deploy-image:
-	@docker build -f deploy/allinone/Dockerfile -t leftspin:allinone .
+	@docker build -f deploy/allinone/Dockerfile -t app-harness:allinone .
 
 deploy-local: deploy-image
 	@docker rm -f leftspin-test >/dev/null 2>&1 || true
 	@docker run -d --name leftspin-test -p 8090:8080 -v leftspin-test-data:/data \
-		-e LEFTSPIN_SEED_DEMO=1 leftspin:allinone >/dev/null
+		-e LEFTSPIN_SEED_DEMO=1 app-harness:allinone >/dev/null
 	@printf "waiting for health"; for i in $$(seq 1 90); do \
 		curl -fsS localhost:8090/v1/health >/dev/null 2>&1 && break; printf "."; sleep 1; done; echo
 	@curl -s localhost:8090/v1/health; echo
