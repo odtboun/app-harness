@@ -11,8 +11,8 @@ Pick the row that matches your feature, and the migration is the same shape.
 > `packages/client-swift`. Add the models you need with `GET/POST /v1/models/{capability}`
 > (`docs/SDK_HARNESS_CONTRACT.md` §2.6). The one thing it cannot do yet is let the model call your
 > app's API mid-run: that is the App SDK (`leftspin-sdk`, MIT) running inside a Node service you
-> write. §0 of `leftspin-harness/docs/DEPLOY.md` has the side-by-side, and
-> `leftspin-harness/examples/server/` is that service in ~90 lines. Both share the same `leftspin/`
+> write. §0 of `app-sdk/docs/DEPLOY.md` has the side-by-side, and
+> `app-sdk/examples/server/` is that service in ~90 lines. Both share the same `leftspin/`
 > context directory, so moving from one to the other is a deployment change, not a rewrite.
 
 | Your feature | Primitive | Example |

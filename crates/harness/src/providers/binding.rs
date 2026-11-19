@@ -4,7 +4,7 @@
 //! any modality in or out". A provider call is therefore **one executor plus a table**:
 //! the binding says where to POST, how the key travels, which JSON field receives the
 //! prompt / the video / the image / the audio / the duration, where to read the answer
-//! out of the response, and what the call costs per unit (`leftspin-harness/docs/MEDIA.md`
+//! out of the response, and what the call costs per unit (`app-sdk/docs/MEDIA.md`
 //! §6, §8).
 //!
 //! Two shapes ship as defaults, and they are the shapes Fal documents rather than ones

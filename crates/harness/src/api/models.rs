@@ -1,5 +1,5 @@
 //! `GET /v1/models` and `POST /v1/models/{capability}` — the generic model surface
-//! (`leftspin-harness/docs/MODEL_BINDINGS.md` §5).
+//! (`app-sdk/docs/MODEL_BINDINGS.md` §5).
 //!
 //! Both routes read the *same* merged table: the deployment's bindings with the app's
 //! `config.models` over them, by capability (§6). That is the whole point of the pair —

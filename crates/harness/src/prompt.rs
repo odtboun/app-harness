@@ -2,7 +2,7 @@
 //!
 //! This is the runtime's half of `docs/HARNESS_RUNTIME_CONTRACT.md` §2.2, and it
 //! is deliberately an implementation of *the same rules* as
-//! `leftspin-harness/src/context/packager.ts`, not a similar idea:
+//! `app-sdk/src/context/packager.ts`, not a similar idea:
 //!
 //!   - sections in a fixed order: system → tool catalogue → policy → examples;
 //!   - canonical JSON for every structured block;
