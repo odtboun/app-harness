@@ -32,7 +32,7 @@ Loopback is usually exempt already; the LAN case is not. Never ship `NSAllowsArb
 
 ```swift
 // Xcode → File → Add Package Dependencies… → Add Local…
-../mobile-agent-backend/packages/client-swift
+../app-harness/packages/client-swift
 ```
 
 ```swift

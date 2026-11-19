@@ -4,8 +4,8 @@ The iOS/macOS API client for the Leftspin App Harness — the self-hostable serv
 Apache-2.0; the embedded `leftspin-sdk` library is the MIT package, this is the thin client.
 
 ```swift
-.package(path: "../mobile-agent-backend/packages/client-swift")   // local
-// or, once published: .package(url: "https://github.com/odtboun/mobile-agent-backend", from: "0.1.0")
+.package(path: "../app-harness/packages/client-swift")   // local
+// or, once published: .package(url: "https://github.com/odtboun/app-harness", from: "0.1.0")
 ```
 
 ```swift
