@@ -3,16 +3,16 @@
 > Runtime for mobile apps with AI features: durable multi-step jobs, streaming, per-user isolation,
 > provider keys off the device. Rust + Postgres + S3. SDKs: Swift (iOS/macOS), TypeScript.
 
-Canonical entry point for coding agents: [AGENTS.md](https://github.com/odtboun/mobile-agent-backend/blob/main/AGENTS.md)
+Canonical entry point for coding agents: [AGENTS.md](https://github.com/odtboun/app-harness/blob/main/AGENTS.md)
 
 ## Docs
 
-- [AGENTS.md](https://github.com/odtboun/mobile-agent-backend/blob/main/AGENTS.md): rules, local setup, known gaps
-- [docs/IOS_CLIENT.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/IOS_CLIENT.md): Swift package, ATS, key model
-- [docs/MIGRATION.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/MIGRATION.md): replace one backend call
-- [docs/DEPLOY.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/DEPLOY.md): one-container deploy, VPS, maritime
-- [docs/ARCHITECTURE_STAGES.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/ARCHITECTURE_STAGES.md): local → pilot → commercial
-- [docs/OFFERING_STAGES.md](https://github.com/odtboun/mobile-agent-backend/blob/main/docs/OFFERING_STAGES.md): every capability, its stage, and whether it is tested
+- [AGENTS.md](https://github.com/odtboun/app-harness/blob/main/AGENTS.md): rules, local setup, known gaps
+- [docs/IOS_CLIENT.md](https://github.com/odtboun/app-harness/blob/main/docs/IOS_CLIENT.md): Swift package, ATS, key model
+- [docs/MIGRATION.md](https://github.com/odtboun/app-harness/blob/main/docs/MIGRATION.md): replace one backend call
+- [docs/DEPLOY.md](https://github.com/odtboun/app-harness/blob/main/docs/DEPLOY.md): one-container deploy, VPS, maritime
+- [docs/ARCHITECTURE_STAGES.md](https://github.com/odtboun/app-harness/blob/main/docs/ARCHITECTURE_STAGES.md): local → pilot → commercial
+- [docs/OFFERING_STAGES.md](https://github.com/odtboun/app-harness/blob/main/docs/OFFERING_STAGES.md): every capability, its stage, and whether it is tested
 
 ## Core shape
 
