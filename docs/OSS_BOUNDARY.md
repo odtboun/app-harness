@@ -26,8 +26,10 @@ operation, not a licence restriction.
 
 ## 2. Why permissive, and what replaces the licence as a moat
 
-The service used to be BSL 1.1: free to build and evaluate, paid to serve real users, converting to
-Apache-2.0 four years out. That was the right instrument while the source was the product and the
+The service was BSL 1.1 until the App Harness rename in November 2026: free to build and evaluate,
+paid to serve real users, converting to Apache-2.0 four years out. **That licence is gone — `LICENSE`
+is Apache-2.0 in full (§1)**, and the paragraph below is the record of why it changed, not a
+description of the current terms. BSL was the right instrument while the source was the product and the
 only thing worth reserving was *running it commercially*. It stopped being right once the product
 became "the thing you self-host": a source-available licence on a self-hostable core is a
 contradiction the buyer has to resolve in a legal review before they can even try it, and the first

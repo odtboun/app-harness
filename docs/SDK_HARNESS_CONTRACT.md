@@ -42,14 +42,14 @@ that decompose cost**, and **tool declarations that carry a reconciliation mode*
                                        ▼
                                   SSE /v1/runs/:id/events
 
-  app-harness ──► (L0) in the customer's own process, no runtime involved
+  leftspin-sdk ──► (L0) in the customer's own process, no service involved
                     └─► (L1+) a *client* of runtime A: POST /v1/session → /v1/runs → SSE
 ```
 
-**The harness is never in the request path, at any level.** That is not a preference; it follows from
+**The SDK is never in the request path, at any level.** That is not a preference; it follows from
 `EXECUTION_ENVIRONMENTS.md` §1: runtime A is a normal service holding DB connections, and putting a Node
 process between the phone and the engine would add a hop, a second failure domain and a second place
-where the prompt is assembled. The harness is (a) the OSS on-ramp, (b) the local eval/dev loop, (c) the
+where the prompt is assembled. The SDK is (a) the OSS on-ramp, (b) the local eval/dev loop, (c) the
 reference implementation the Rust one is checked against.
 
 | Owned by the SDK (the spec) | Owned by the App Harness (the envelope) |
