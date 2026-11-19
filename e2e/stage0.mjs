@@ -465,7 +465,7 @@ check(
 );
 // ── 11b. media: image, audio and video in and out ───────────────────────────
 //
-// leftspin-harness/docs/MEDIA.md, wired through docs/HARNESS_RUNTIME_CONTRACT.md §2.6.
+// app-sdk/docs/MEDIA.md, wired through docs/HARNESS_RUNTIME_CONTRACT.md §2.6.
 // Three things are asserted here that a unit test cannot: the bytes survive the blob
 // store, the pipeline is actually journaled, and an attachment does not touch the app
 // prefix (MEDIA.md §10.1).
@@ -913,7 +913,7 @@ check(
 
 // ── 11c. the generic model surface ──────────────────────────────────────────
 //
-// leftspin-harness/docs/MODEL_BINDINGS.md §5: one executor and a table. `GET /v1/models`
+// app-sdk/docs/MODEL_BINDINGS.md §5: one executor and a table. `GET /v1/models`
 // says what this deployment can do (and why not, when it cannot); `POST /v1/models/{cap}`
 // is a **run** — journaled, metered, replayable — not a request/response shortcut. The
 // checks below are the ones a unit test cannot make: the table is reachable over HTTP, the

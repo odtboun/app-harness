@@ -1,4 +1,4 @@
-//! Attachments — the runtime's half of `leftspin-harness/docs/MEDIA.md`.
+//! Attachments — the runtime's half of `app-sdk/docs/MEDIA.md`.
 //!
 //! An attachment is a **reference plus metadata**: the bytes live in the blob store,
 //! the journal and the prompt only ever see `{id, modality, mime, name, bytes, width,

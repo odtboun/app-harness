@@ -77,7 +77,7 @@ leftspin runs tail <run-id> --app <id> --secret-key sk_…
 ## Media (image, audio, video)
 
 Normative doc: `docs/SDK_HARNESS_CONTRACT.md` §2.6, which defers field names to
-`leftspin-harness/docs/MEDIA.md`. The rule that makes it safe: **bytes never enter the system prompt**
+`app-sdk/docs/MEDIA.md`. The rule that makes it safe: **bytes never enter the system prompt**
 (they are unique per request and would kill the prefix cache); media goes in the tail plus a
 provider-native field. Attachments are just artifacts with `run_id = null`, so there is no separate
 table:
@@ -99,7 +99,7 @@ artifact instead of paying twice.
 
 ## Any model, any modality
 
-`docs/SDK_HARNESS_CONTRACT.md` §2.6 and `leftspin-harness/docs/MODEL_BINDINGS.md`. There is no
+`docs/SDK_HARNESS_CONTRACT.md` §2.6 and `app-sdk/docs/MODEL_BINDINGS.md`. There is no
 adapter per vendor: one executor plus a table of **bindings**, so a new model is a config row.
 
 ```bash

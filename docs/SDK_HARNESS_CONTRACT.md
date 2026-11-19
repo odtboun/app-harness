@@ -236,8 +236,8 @@ passes the session JWT to a third party is a regression against this document.
 
 ### 2.6 Media: image, audio, video — same shapes on both sides
 
-**Normative documents:** `leftspin-harness/docs/MEDIA.md` (attachments, tail placement, cost units) and
-`leftspin-harness/docs/MODEL_BINDINGS.md` (how a model is *selected and called*: one executor plus a
+**Normative documents:** `app-sdk/docs/MEDIA.md` (attachments, tail placement, cost units) and
+`app-sdk/docs/MODEL_BINDINGS.md` (how a model is *selected and called*: one executor plus a
 table of declarative bindings, so any model with any modality in or out is a config row). Field names, tail block format, capability
 matrix, cost units and error codes live there and this section only records what the App Harness must do
 differently. Do not re-specify shapes here; if the two disagree, the SDK document wins.
@@ -423,7 +423,7 @@ Rules that make it useful rather than decorative:
 - **Byte equality**, not "contains". A prefix assertion that tolerates whitespace does not test caching.
 - **Event sequence with volatile fields removed** (ids, timings), so it pins semantics without brittleness.
 - **Journal ordering**, including the crash cases: kill after intent, after effect, after result — the four
-  windows in `leftspin-harness/ARCHITECTURE.md` §3.
+  windows in `app-sdk/ARCHITECTURE.md` §3.
 - **Cost arithmetic** from a fixed usage payload, so a pricing change shows up as a fixture diff.
 - Coverage over the shared subset only. The App Harness is allowed to be more (approvals, artifacts, leases,
   ledger); the suite must not force either side down to the other's feature set.
@@ -488,9 +488,9 @@ technical buyer's questions.
 
 ## References
 
-- `leftspin-harness/ARCHITECTURE.md` — the loop, the write ordering, the four crash windows, deviations
+- `app-sdk/ARCHITECTURE.md` — the loop, the write ordering, the four crash windows, deviations
   from `SDK_PLAN.md`.
-- `leftspin-harness/src/context/packager.ts` — the reference packager (§2.2 is a description of it).
-- `leftspin-harness/src/loop/tools.ts` — idempotency key and the three modes (§2.5).
-- `leftspin-harness/src/remote/client.ts` — the client side of §2.3/§2.4, and `mapEvent` as the escape
+- `app-sdk/src/context/packager.ts` — the reference packager (§2.2 is a description of it).
+- `app-sdk/src/loop/tools.ts` — idempotency key and the three modes (§2.5).
+- `app-sdk/src/remote/client.ts` — the client side of §2.3/§2.4, and `mapEvent` as the escape
   hatch when the App Harness event vocabulary changes.
