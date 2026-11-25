@@ -291,6 +291,7 @@ pub fn request(model: String, messages: Vec<Msg>, task: &str, json_mode: bool) -
         json_mode,
         task: task.to_string(),
         attachments: Vec::new(),
+        ..Default::default()
     }
 }
 
