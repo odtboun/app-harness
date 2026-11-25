@@ -18,6 +18,14 @@ pub struct Config {
     /// leaked publishable key driving provider spend, not a per-app quota.
     pub rate_limit_rps: u32,
     pub rate_limit_burst: u32,
+    /// Master key for tenant provider keys (`app_secrets`). 32 bytes, base64 or hex.
+    /// Empty means BYOK is unavailable — never "store it in the clear for now".
+    pub master_key: String,
+    /// Which generation of the master key this deployment uses; rows carry the version
+    /// that wrapped them, so a rotation can be verified instead of assumed.
+    pub master_key_version: i32,
+    /// The previous generation, accepted for reading only while a rotation drains.
+    pub master_key_previous: Option<String>,
     pub lease_seconds: i64,
     /// Dev-only: lets a run request a simulated provider failure so retry/backoff
     /// and terminal-failure paths can be tested end to end. Off by default.
@@ -137,6 +145,12 @@ impl Config {
             worker_concurrency: var("WORKER_CONCURRENCY", "4").parse().unwrap_or(4),
             rate_limit_rps: var("RATE_LIMIT_RPS", "100").parse().unwrap_or(100),
             rate_limit_burst: var("RATE_LIMIT_BURST", "200").parse().unwrap_or(200),
+            master_key: var("HARNESS_MASTER_KEY", ""),
+            master_key_version: var("HARNESS_MASTER_KEY_VERSION", "1").parse().unwrap_or(1),
+            master_key_previous: match var("HARNESS_MASTER_KEY_PREVIOUS", "") {
+                v if v.trim().is_empty() => None,
+                v => Some(v),
+            },
             lease_seconds: var("LEASE_SECONDS", "20").parse().unwrap_or(20),
             allow_chaos: matches!(
                 var("ALLOW_CHAOS", "false").to_ascii_lowercase().as_str(),
@@ -248,6 +262,9 @@ pub fn test_config() -> Config {
         worker_concurrency: 1,
         rate_limit_rps: 10_000,
         rate_limit_burst: 10_000,
+        master_key: String::new(),
+        master_key_version: 1,
+        master_key_previous: None,
         lease_seconds: 20,
         allow_chaos: false,
         worker_id: "test-worker".into(),

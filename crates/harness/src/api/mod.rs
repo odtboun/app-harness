@@ -87,6 +87,15 @@ pub fn router(state: AppState) -> Router {
                 .delete(admin::delete_app),
         )
         .route("/v1/admin/apps/{id}/rotate-keys", post(admin::rotate_keys))
+        .route("/v1/admin/apps/{id}/secrets", get(admin::list_secrets))
+        .route(
+            "/v1/admin/apps/{id}/secrets/{name}",
+            axum::routing::put(admin::put_secret).delete(admin::delete_secret),
+        )
+        .route(
+            "/v1/admin/apps/{id}/secrets/{name}/verify",
+            post(admin::verify_secret),
+        )
         .route(
             "/v1/admin/apps/{id}/context",
             get(admin::get_context).post(admin::put_context),

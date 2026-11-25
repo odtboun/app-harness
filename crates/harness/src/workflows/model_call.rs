@@ -370,8 +370,20 @@ async fn run_text(
         .map(str::to_string)
         .unwrap_or_else(|| ctx.cfg.llm.default_model.clone());
 
+    // BYOK: the tenant's own provider key, decrypted for this request only. Absent means
+    // "use the deployment's key" — never "use another tenant's".
+    let api_key = if ctx.cfg.master_key.trim().is_empty() {
+        None
+    } else {
+        crate::byok::get(&ctx.pool, &ctx.cfg, &ctx.tenant, "llm_api_key")
+            .await
+            .map_err(|e| AppError::Other(anyhow::anyhow!("app_secrets: {e}")))?
+            .map(crate::providers::llm::SecretString)
+    };
+
     let req = crate::providers::llm::LlmRequest {
         model: model.clone(),
+        api_key,
         messages: Vec::new(),
         raw_messages: Some(raw),
         temperature: param_f32(params, "temperature").unwrap_or(0.7),

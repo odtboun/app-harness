@@ -57,6 +57,7 @@ e2e:
 	@node e2e/openai-compat.mjs
 	@node e2e/partner.mjs
 	@node e2e/ui.mjs
+	@node e2e/byok.mjs
 
 # ── checks that CI runs, so they can run before a push ───────────────────────
 lint:
@@ -105,6 +106,10 @@ e2e-partner:
 # the server-rendered operator UI (item 3)
 e2e-ui:
 	@node e2e/ui.mjs
+
+# tenant provider keys, app caps and app rate (item 5; needs HARNESS_MASTER_KEY)
+e2e-byok:
+	@node e2e/byok.mjs
 
 # Against a deployed URL, not localhost: HARNESS_API=https://… ADMIN_KEY=… make smoke
 smoke:

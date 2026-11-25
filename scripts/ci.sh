@@ -8,6 +8,10 @@ DATA="$PWD/.data"
 mkdir -p "$DATA/pids" "$DATA/logs"
 BIN=./target/debug/harness
 
+# Tenant provider keys need a master key; CI generates one per run (the database is ephemeral).
+export HARNESS_MASTER_KEY="$(openssl rand -base64 32)"
+export HARNESS_MASTER_KEY_VERSION=1
+
 echo "▸ migrate + seed"
 $BIN migrate
 $BIN seed > "$DATA/seed.json"
@@ -72,3 +76,6 @@ node e2e/partner.mjs
 
 # The operator UI: auth, the three pages, and what they must contain
 node e2e/ui.mjs
+
+# Tenant keys at rest, per-app caps and per-app rate (item 5)
+node e2e/byok.mjs
