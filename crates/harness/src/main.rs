@@ -346,6 +346,9 @@ async fn shutdown_signal() {
 
 async fn doctor(cfg: &harness::config::Config, live: bool) -> anyhow::Result<()> {
     println!("App Harness doctor\n");
+    // A diagnostic that always exits 0 is a diagnostic nobody can put in a deploy script.
+    // Each line below either reports a fact or counts a problem; the exit code is the sum.
+    let mut problems = 0u32;
     let url = std::env::var("DATABASE_ADMIN_URL").unwrap_or_else(|_| cfg.database_url.clone());
     match harness::db::connect(&url).await {
         Ok(pool) => {
@@ -381,8 +384,10 @@ async fn doctor(cfg: &harness::config::Config, live: bool) -> anyhow::Result<()>
                 if role && role_safe {
                     "harness_app (non-superuser, no RLS bypass)"
                 } else if role {
+                    problems += 1;
                     "harness_app CAN BYPASS RLS — the isolation wall is off"
                 } else {
+                    problems += 1;
                     "MISSING (run migrate)"
                 }
             );
@@ -407,6 +412,7 @@ async fn doctor(cfg: &harness::config::Config, live: bool) -> anyhow::Result<()>
                 if forced == protected && protected > 0 {
                     ""
                 } else {
+                    problems += 1;
                     " — some tables only ENABLE it"
                 }
             );
@@ -431,6 +437,7 @@ async fn doctor(cfg: &harness::config::Config, live: bool) -> anyhow::Result<()>
                 if markers == 3 {
                     "applied (0001-0008)"
                 } else {
+                    problems += 1;
                     "INCOMPLETE — run `harness migrate`"
                 }
             );
@@ -443,25 +450,44 @@ async fn doctor(cfg: &harness::config::Config, live: bool) -> anyhow::Result<()>
             .fetch_one(&pool)
             .await
             .unwrap_or(0);
+            let stored: i64 =
+                sqlx::query_scalar("select count(*) from app_secrets where not legacy")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap_or(0);
             if cfg.master_key.trim().is_empty() {
-                println!(
-                    "  master key    NOT SET (BYOK unavailable; tenant keys cannot be stored)"
-                );
+                if stored > 0 {
+                    problems += 1;
+                    println!(
+                        "  master key    NOT SET but {stored} secret(s) are stored — they cannot be read"
+                    );
+                } else {
+                    println!("  master key    not set (BYOK unavailable; no tenant keys stored)");
+                }
             } else {
                 match harness::crypto::parse_master_key(&cfg.master_key) {
                     Ok(_) if unreadable == 0 => println!(
                         "  master key    v{} (ok, every secret readable)",
                         cfg.master_key_version
                     ),
-                    Ok(_) => println!(
-                        "  master key    v{} — {unreadable} secret(s) wrapped with another version: `harness secrets rewrap --version {}`",
-                        cfg.master_key_version, cfg.master_key_version
-                    ),
-                    Err(err) => println!("  master key    INVALID: {err}"),
+                    Ok(_) => {
+                        problems += 1;
+                        println!(
+                            "  master key    v{} — {unreadable} secret(s) wrapped with another version: `harness secrets rewrap --version {}`",
+                            cfg.master_key_version, cfg.master_key_version
+                        );
+                    }
+                    Err(err) => {
+                        problems += 1;
+                        println!("  master key    INVALID: {err}");
+                    }
                 }
             }
         }
-        Err(err) => println!("  database      FAILED: {err}"),
+        Err(err) => {
+            println!("  database      FAILED: {err}");
+            problems += 1;
+        }
     }
     let blobs = harness::blobs::build(cfg).await;
     // A bucket that lists but cannot store is a deployment that fails at the first upload:
@@ -469,6 +495,9 @@ async fn doctor(cfg: &harness::config::Config, live: bool) -> anyhow::Result<()>
     let probe_key = format!("_doctor/{}", uuid::Uuid::new_v4());
     let reachable =
         blobs.put(&probe_key, b"ok".to_vec()).await.is_ok() && blobs.get(&probe_key).await.is_ok();
+    if !reachable {
+        problems += 1;
+    }
     println!(
         "  blobs         {} ({}){}",
         blobs.backend(),
@@ -563,6 +592,11 @@ async fn doctor(cfg: &harness::config::Config, live: bool) -> anyhow::Result<()>
     if live {
         probe_providers(cfg).await;
     }
+    if problems > 0 {
+        eprintln!("\n{problems} problem(s) — this deployment is not ready");
+        std::process::exit(1);
+    }
+    println!("\nno problems found");
     Ok(())
 }
 
