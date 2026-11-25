@@ -17,6 +17,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/harness/Cargo.toml crates/harness/Cargo.toml
 COPY crates/harness/migrations crates/harness/migrations
 COPY crates/harness/src crates/harness/src
+# askama compiles the templates into the binary, so they must be in the build context
+COPY crates/harness/templates crates/harness/templates
 RUN cargo build --release --bin harness
 
 FROM postgres:16-bookworm
