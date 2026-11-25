@@ -8,6 +8,10 @@ DATA="$PWD/.data"
 mkdir -p "$DATA/pids" "$DATA/logs"
 BIN=./target/debug/harness
 
+# Tenant provider keys need a master key; CI generates one per run (the database is ephemeral).
+export HARNESS_MASTER_KEY="$(openssl rand -base64 32)"
+export HARNESS_MASTER_KEY_VERSION=1
+
 echo "▸ migrate + seed"
 $BIN migrate
 $BIN seed > "$DATA/seed.json"
@@ -60,3 +64,18 @@ node e2e/workbench.mjs
 
 echo "▸ stage-0 additions (schedules, replay, cache, webhooks, config version)"
 node e2e/stage0.mjs
+node e2e/context.mjs
+
+# The OpenAI shim is only "compatible" if real clients work: install them, then run them.
+echo "▸ openai-compatible surface (openai JS + Vercel AI SDK + openai Python)"
+npm --prefix e2e/clients install --silent --no-audit --no-fund
+node e2e/openai-compat.mjs
+
+# Partner minting is idempotent and its bundle is true (admin key from the suite env)
+node e2e/partner.mjs
+
+# The operator UI: auth, the three pages, and what they must contain
+node e2e/ui.mjs
+
+# Tenant keys at rest, per-app caps and per-app rate (item 5)
+node e2e/byok.mjs

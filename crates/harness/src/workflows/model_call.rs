@@ -49,6 +49,9 @@ use crate::AppError;
 /// providers document.
 pub fn accepted_modalities(capability: &str) -> Option<(&'static [&'static str], usize)> {
     match capability {
+        // Text in, text out, through the LLM. Images may ride along as content parts;
+        // the OpenAI shim puts them in `messages` and never in this list.
+        "chat" => Some((&["image"], crate::attachment::MAX_ATTACHMENTS_PER_RUN)),
         // A still in, a still out — with a reference it is img2img.
         "image" => Some((&["image"], crate::attachment::MAX_ATTACHMENTS_PER_RUN)),
         // A still or a clip in, a clip out: image-to-video or video-to-video.
@@ -70,6 +73,17 @@ pub fn check_request(
     prompt: Option<&str>,
     attachments: &[Attachment],
 ) -> Result<(), AppError> {
+    if capability == "chat" {
+        for attachment in attachments {
+            if attachment.modality != "image" {
+                return Err(AppError::media_invalid(format!(
+                    "chat takes image attachments only; {} is {}",
+                    attachment.id, attachment.modality
+                )));
+            }
+        }
+        return Ok(());
+    }
     let Some((allowed, max)) = accepted_modalities(capability) else {
         return Err(AppError::model_unsupported(format!(
             "capability '{capability}' is not one the App Harness executes ({CAPABILITIES:?})"
@@ -165,7 +179,24 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     .unwrap_or_default();
     check_request(&capability, prompt.as_deref(), &attachments)?;
 
+    let messages_in: Option<Vec<Value>> = ctx
+        .run
+        .input
+        .get("messages")
+        .and_then(|v| v.as_array())
+        .filter(|list| !list.is_empty())
+        .cloned();
+    if capability == "chat" && prompt.is_none() && messages_in.is_none() {
+        return Err(AppError::BadRequest(
+            "chat needs input text or a non-empty messages array".into(),
+        ));
+    }
+
     let app_cfg = app_config(&ctx.io()).await;
+
+    if capability == "chat" {
+        return run_text(ctx, prompt, &params, messages_in, attachments, app_cfg).await;
+    }
 
     // A media call is priced before it runs — unit × quantity on the declared inputs — and a
     // generated clip cannot be un-bought. The ceiling is therefore checked against that
@@ -249,6 +280,268 @@ fn invocation_for(
         invocation.attachments.push(attachment);
     }
     invocation
+}
+
+const DEFAULT_PROMPT: &str = "You are a helpful assistant.";
+
+/// Emit whatever text is buffered as one `token` event. A free function rather than a
+/// closure: the closure form borrows its argument across an `await`.
+async fn flush_tokens(io: &StepIo, buffer: &mut String) {
+    if !buffer.is_empty() {
+        let delta = std::mem::take(buffer);
+        io.emit("token", json!({ "delta": delta })).await;
+    }
+}
+
+fn param_f32(params: &Value, key: &str) -> Option<f32> {
+    params.get(key).and_then(|v| v.as_f64()).map(|v| v as f32)
+}
+
+fn param_u32(params: &Value, key: &str) -> Option<u32> {
+    params
+        .get(key)
+        .and_then(|v| v.as_u64())
+        .map(|v| v.min(u32::MAX as u64) as u32)
+}
+
+/// The text capability — the OpenAI shim's engine, and `POST /v1/models/chat`.
+///
+/// Two steps, the same two `chat` uses, so a text call through the shim is a normal run:
+/// `prompt.pack` resolves the app's **active** context and records which version produced
+/// the prompt (`runs.context_version`, `app_prefix_hash`), then `llm.complete` calls the
+/// provider with the caller's messages appended verbatim after that prefix.
+///
+/// Deliberate choices:
+/// - the app prefix is always first, so an app's system prompt applies to a shim request
+///   the same way it applies to `chat`, and the prefix cache still hits;
+/// - the caller's messages are forwarded as they arrived (`raw_messages`), because an
+///   assistant turn carrying `tool_calls` and a `role: "tool"` turn carrying
+///   `tool_call_id` are part of the request's meaning;
+/// - streamed text is **batched at ~50 ms** into `token` events. One journal row per
+///   token would make `run_events` the largest table in the database for a chat app
+///   and would add nothing a client can use;
+/// - a tool call is emitted as it arrives, never executed and never validated.
+async fn run_text(
+    ctx: &mut RunCtx,
+    prompt: Option<String>,
+    params: &Value,
+    messages_in: Option<Vec<Value>>,
+    attachments: Vec<Attachment>,
+    app_cfg: Value,
+) -> Result<Value, AppError> {
+    let packed = ctx
+        .step("prompt.pack", |io| {
+            let app_cfg = app_cfg.clone();
+            async move {
+                let context = crate::prompt::load_context(&io, DEFAULT_PROMPT, &app_cfg).await;
+                let prefix = crate::prompt::app_prefix(&context)
+                    .map_err(|e| AppError::Other(anyhow::anyhow!("app context: {e}")))?;
+                // no per-user block on the shim path: the caller owns its own history
+                let block_hash = crate::prompt::sha256_hex("");
+                crate::prompt::note_run_prefix(&io, context.version, &prefix, &block_hash).await?;
+                Ok::<_, AppError>(crate::prompt::PackedRun {
+                    prefix: prefix.bytes,
+                    block: String::new(),
+                    prefix_hash: prefix.hash,
+                    user_block_hash: block_hash,
+                    prefix_tokens_est: prefix.tokens_est,
+                    context_version: context.version,
+                    legacy: context.legacy,
+                })
+            }
+        })
+        .await?;
+
+    let mut raw = vec![json!({ "role": "system", "content": packed.prefix })];
+    match messages_in {
+        Some(list) => raw.extend(list),
+        None => {
+            if let Some(text) = &prompt {
+                raw.push(json!({ "role": "user", "content": text }));
+            }
+        }
+    }
+
+    let model = params
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| ctx.cfg.llm.default_model.clone());
+
+    // BYOK: the tenant's own provider key, decrypted for this request only. Absent means
+    // "use the deployment's key" — never "use another tenant's".
+    let api_key = if ctx.cfg.master_key.trim().is_empty() {
+        None
+    } else {
+        crate::byok::get(&ctx.pool, &ctx.cfg, &ctx.tenant, "llm_api_key")
+            .await
+            .map_err(|e| AppError::Other(anyhow::anyhow!("app_secrets: {e}")))?
+            .map(crate::providers::llm::SecretString)
+    };
+
+    let req = crate::providers::llm::LlmRequest {
+        model: model.clone(),
+        api_key,
+        messages: Vec::new(),
+        raw_messages: Some(raw),
+        temperature: param_f32(params, "temperature").unwrap_or(0.7),
+        // OpenAI's newer name for the same thing; both accepted, the new one wins
+        max_tokens: param_u32(params, "max_completion_tokens")
+            .or_else(|| param_u32(params, "max_tokens"))
+            .unwrap_or(1024),
+        json_mode: params
+            .get("json_mode")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        task: "chat".into(),
+        attachments,
+        tools: params
+            .get("tools")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default(),
+        tool_choice: params.get("tool_choice").cloned().filter(|v| !v.is_null()),
+        stop: params.get("stop").cloned().filter(|v| !v.is_null()),
+        top_p: param_f32(params, "top_p"),
+        response_format: params
+            .get("response_format")
+            .cloned()
+            .filter(|v| !v.is_null()),
+        user: params
+            .get("user")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    };
+
+    ctx.emit(
+        "model.requested",
+        json!({
+            "capability": "chat",
+            "model": model,
+            "context_version": packed.context_version,
+            "tools": req.tools.len(),
+        }),
+    )
+    .await;
+
+    let output = ctx
+        .step("llm.complete", |io| {
+            let req = req.clone();
+            async move {
+                use std::time::{Duration, Instant};
+
+                let (tx, mut rx) =
+                    tokio::sync::mpsc::unbounded_channel::<crate::providers::llm::LlmDelta>();
+                let pump_io = io.clone();
+                // ~50 ms of text per event, or 160 characters, whichever comes first:
+                // a streaming client sees the answer arrive without one journal row
+                // per token.
+                let pump = tokio::spawn(async move {
+                    let mut buffered = String::new();
+                    let mut last_flush = Instant::now();
+                    loop {
+                        match tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
+                            Ok(Some(crate::providers::llm::LlmDelta::Text(text))) => {
+                                buffered.push_str(&text);
+                                if buffered.len() >= 160
+                                    || last_flush.elapsed() >= Duration::from_millis(50)
+                                {
+                                    flush_tokens(&pump_io, &mut buffered).await;
+                                    last_flush = Instant::now();
+                                }
+                            }
+                            Ok(Some(crate::providers::llm::LlmDelta::ToolCall {
+                                index,
+                                id,
+                                name,
+                                arguments,
+                            })) => {
+                                flush_tokens(&pump_io, &mut buffered).await;
+                                pump_io
+                                    .emit(
+                                        "tool_call",
+                                        json!({
+                                            "index": index,
+                                            "id": id,
+                                            "name": name,
+                                            "arguments": arguments,
+                                        }),
+                                    )
+                                    .await;
+                            }
+                            Ok(None) => {
+                                flush_tokens(&pump_io, &mut buffered).await;
+                                break;
+                            }
+                            Err(_) => {
+                                if !buffered.is_empty() {
+                                    flush_tokens(&pump_io, &mut buffered).await;
+                                    last_flush = Instant::now();
+                                }
+                            }
+                        }
+                    }
+                });
+                let sink: crate::providers::llm::DeltaSink = std::sync::Arc::new(move |delta| {
+                    let _ = tx.send(delta);
+                });
+                let out = crate::providers::cache::complete(&io, req, sink)
+                    .await
+                    .map_err(to_app_error)?;
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;
+                Ok::<_, AppError>(out)
+            }
+        })
+        .await?;
+
+    ctx.invoice(output.cost_micros, output.tokens_in, output.tokens_out);
+    ctx.invoice_cached(output.cache_read_tokens, output.cache_write_tokens);
+
+    meter(&ctx.io(), "llm", 1.0, "request", 0).await;
+    ledger(
+        &ctx.io(),
+        "agent",
+        "model.invoked",
+        "model",
+        json!({
+            "capability": "chat",
+            "model": output.model,
+            "provider": output.provider,
+            "cost_micros": output.cost_micros,
+            "context_version": packed.context_version,
+        }),
+    )
+    .await?;
+    ctx.emit(
+        "model.invoked",
+        json!({
+            "capability": "chat",
+            "model": output.model,
+            "provider": output.provider,
+            "cost_micros": output.cost_micros,
+            "finish_reason": output.finish_reason,
+            "context_version": packed.context_version,
+        }),
+    )
+    .await;
+
+    Ok(json!({
+        "text": output.text,
+        "tool_calls": output.tool_calls,
+        "finish_reason": output.finish_reason,
+        "model": output.model,
+        "provider": output.provider,
+        "tokens_in": output.tokens_in,
+        "tokens_out": output.tokens_out,
+        "cache_read_tokens": output.cache_read_tokens,
+        "cost_micros": output.cost_micros,
+        "cached": output.cached,
+        "context_version": packed.context_version,
+        "app_prefix_hash": packed.prefix_hash,
+        "prefix_tokens_est": packed.prefix_tokens_est,
+    }))
 }
 
 /// One journaled call. Everything a binding says it can do, done once: resolve, mint a
@@ -443,6 +736,18 @@ mod tests {
         assert_eq!(err.code(), "media_invalid");
         let err = check_request("tts", Some("hello"), &[image]).unwrap_err();
         assert_eq!(err.code(), "media_invalid");
+    }
+
+    #[test]
+    fn chat_takes_text_and_images_but_not_audio_or_video() {
+        let image = attachment("image", "image/png");
+        let audio = attachment("audio", "audio/wav");
+        check_request("chat", Some("hello"), &[]).unwrap();
+        check_request("chat", Some("what is this"), std::slice::from_ref(&image)).unwrap();
+        let err = check_request("chat", Some("hello"), std::slice::from_ref(&audio)).unwrap_err();
+        assert_eq!(err.code(), "media_invalid");
+        // …and it is a capability the harness knows: `GET /v1/models` can list it
+        assert!(accepted_modalities("chat").is_some());
     }
 
     #[test]

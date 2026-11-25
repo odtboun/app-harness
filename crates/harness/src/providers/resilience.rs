@@ -127,7 +127,7 @@ impl Llm for ResilientLlm {
         let sink = {
             let delta = delta.clone();
             let emitted = emitted.clone();
-            Arc::new(move |chunk: &str| {
+            Arc::new(move |chunk: crate::providers::llm::LlmDelta| {
                 emitted.store(true, Ordering::Relaxed);
                 delta(chunk);
             }) as DeltaSink
@@ -200,7 +200,7 @@ impl Llm for ResilientLlm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::llm::{ContentPart, Msg};
+    use crate::providers::llm::{ContentPart, LlmDelta, Msg};
     use std::sync::atomic::AtomicUsize;
 
     struct Scripted {
@@ -232,12 +232,12 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.models.lock().unwrap().push(req.model.clone());
             if self.emit_before_fail {
-                delta("partial answer");
+                delta(LlmDelta::Text("partial answer".into()));
             }
             if self.fail {
                 return Err(anyhow!("429 rate limited"));
             }
-            delta(&format!("answer from {}", self.name));
+            delta(LlmDelta::Text(format!("answer from {}", self.name)));
             Ok(LlmOutput {
                 text: format!("answer from {}", self.name),
                 tokens_in: 1,
@@ -248,6 +248,8 @@ mod tests {
                 cached: false,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                tool_calls: Vec::new(),
+                finish_reason: "stop".into(),
             })
         }
         fn provider_name(&self) -> &'static str {
@@ -264,11 +266,12 @@ mod tests {
             json_mode: false,
             task: "chat".into(),
             attachments: Vec::<crate::attachment::Attachment>::new(),
+            ..Default::default()
         }
     }
 
     fn noop_sink() -> DeltaSink {
-        Arc::new(|_: &str| {})
+        Arc::new(|_: LlmDelta| {})
     }
 
     fn breaker(failures: u32, cooldown: Duration) -> BreakerConfig {

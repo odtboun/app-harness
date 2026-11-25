@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ app.name }} · leftspin{% endblock %}
+{% block crumb %}<a href="/admin/ui">apps</a> / {{ app.slug }}{% endblock %}
+{% block content %}
+<h1>{{ app.name }} <span class="dim">{{ app.slug }}</span></h1>
+<p class="dim">
+  {{ app.users }} users · {{ app.protected_users }} protected this month ·
+  {{ app.spend }} this month · {{ app.runs }} runs ·
+  context v{{ app.context_version }} · held back by <code>{{ app.limits }}</code>
+</p>
+
+<h2>Users — by spend this month</h2>
+{% if users.is_empty() %}
+<p class="dim">No users yet.</p>
+{% else %}
+<table>
+  <tr>
+    <th>user</th><th class="num">runs</th><th class="num">tokens</th>
+    <th class="num">media</th><th class="num">cost</th><th>quota</th>
+  </tr>
+  {% for u in users %}
+  <tr>
+    <td>{{ u.external_id }}</td>
+    <td class="num">{{ u.runs }}</td>
+    <td class="num">{{ u.tokens }}</td>
+    <td class="num">{{ u.media }}</td>
+    <td class="num">{{ u.cost }}</td>
+    <td class="{{ u.quota_class }}">{{ u.quota }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2>Runs</h2>
+{% if runs.is_empty() %}
+<p class="dim">No runs yet.</p>
+{% else %}
+<table>
+  <tr>
+    <th>run</th><th>workflow</th><th>status</th><th class="num">attempts</th>
+    <th class="num">cost</th><th>ctx</th><th>created</th>
+  </tr>
+  {% for r in runs %}
+  <tr>
+    <td><a href="/admin/ui/apps/{{ app.id }}/runs/{{ r.id }}">{{ r.short_id }}</a></td>
+    <td>{{ r.workflow }}</td>
+    <td class="{{ r.status_class }}">{{ r.status }}</td>
+    <td class="num">{{ r.attempts }}</td>
+    <td class="num">{{ r.cost }}</td>
+    <td>{{ r.context_version }}</td>
+    <td class="dim">{{ r.created }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% if has_more %}
+<p><a href="/admin/ui/apps/{{ app.id }}?before={{ next_before }}">older runs →</a></p>
+{% endif %}
+{% endif %}
+{% endblock %}
