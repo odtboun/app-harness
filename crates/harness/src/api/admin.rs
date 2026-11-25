@@ -452,6 +452,96 @@ pub async fn ledger(
     ))
 }
 
+/// `GET /v1/admin/apps/{id}/secrets` — names and versions, never values.
+pub async fn list_secrets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let secrets = crate::byok::list(&state.pool, &Tenant::app(id))
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    Ok(Json(json!({ "secrets": secrets })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct PutSecret {
+    pub value: String,
+}
+
+/// `PUT /v1/admin/apps/{id}/secrets/{name}` — the value goes in, ciphertext stays.
+pub async fn put_secret(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(Uuid, String)>,
+    Json(body): Json<PutSecret>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let version = crate::byok::put(
+        &state.pool,
+        &state.cfg,
+        &Tenant::app(id),
+        &name,
+        &body.value,
+    )
+    .await
+    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    // The ledger records that a key changed, never which key and never a prefix of it.
+    db::ledger_append(
+        &state.pool,
+        &Tenant::app(id),
+        None,
+        "admin",
+        "app.secret_set",
+        "app_secret",
+        json!({ "name": name, "key_version": version }),
+    )
+    .await?;
+    Ok(Json(json!({ "name": name, "key_version": version })))
+}
+
+/// `POST /v1/admin/apps/{id}/secrets/{name}/verify` — can this deployment decrypt it?
+///
+/// The value never leaves the server; the answer is "readable" or the error. This is what
+/// an operator needs after a rotation, and what a test can assert on without a plaintext.
+pub async fn verify_secret(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(Uuid, String)>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    match crate::byok::get(&state.pool, &state.cfg, &Tenant::app(id), &name).await {
+        Ok(Some(value)) => Ok(Json(json!({ "readable": true, "bytes": value.len() }))),
+        Ok(None) => Err(AppError::NotFound(format!("no secret named '{name}'"))),
+        Err(err) => Ok(Json(json!({ "readable": false, "error": err.to_string() }))),
+    }
+}
+
+pub async fn delete_secret(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(Uuid, String)>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let deleted = crate::byok::delete(&state.pool, &Tenant::app(id), &name)
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    if deleted {
+        db::ledger_append(
+            &state.pool,
+            &Tenant::app(id),
+            None,
+            "admin",
+            "app.secret_deleted",
+            "app_secret",
+            json!({ "name": name }),
+        )
+        .await?;
+    }
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
 pub async fn signals(
     State(state): State<AppState>,
     headers: HeaderMap,

@@ -81,6 +81,23 @@ impl Msg {
     }
 }
 
+/// A secret carried through a request struct: cloneable, and **redacted in `Debug`**, so a
+/// `tracing::debug!(?req)` can never print a tenant's provider key.
+#[derive(Clone, Default)]
+pub struct SecretString(pub String);
+
+impl std::fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl SecretString {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LlmRequest {
     pub model: String,
@@ -93,6 +110,9 @@ pub struct LlmRequest {
     /// The resolved attachments referenced by content parts on the user turn. Bytes
     /// live here, never in the journal or the prefix (MEDIA.md §10.2).
     pub attachments: Vec<Attachment>,
+    /// Per-app provider key (`app_secrets`), decrypted per request for the tenant that is
+    /// running. `None` means "use the deployment's key from the environment".
+    pub api_key: Option<SecretString>,
     /// Provider-shaped messages, forwarded **verbatim** when set. The OpenAI shim uses
     /// this so that assistant turns carrying `tool_calls` and `role: "tool"` turns
     /// carrying `tool_call_id` round-trip byte for byte: modelling every field of
@@ -129,6 +149,7 @@ impl Default for LlmRequest {
             json_mode: false,
             task: "chat".into(),
             attachments: Vec::new(),
+            api_key: None,
             raw_messages: None,
             tools: Vec::new(),
             tool_choice: None,
@@ -407,7 +428,13 @@ impl Llm for OpenRouter {
         let mut resp = self
             .client
             .post(format!("{}/chat/completions", self.cfg.llm.base_url))
-            .bearer_auth(&self.cfg.llm.api_key)
+            // a tenant's own key wins; the deployment key is the fallback, not the default
+            .bearer_auth(
+                req.api_key
+                    .as_ref()
+                    .map(|k| k.as_str().to_string())
+                    .unwrap_or_else(|| self.cfg.llm.api_key.clone()),
+            )
             .header("HTTP-Referer", "https://leftspin.dev")
             .header("X-Title", "Leftspin App Harness")
             .json(&body)

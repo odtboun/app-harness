@@ -111,6 +111,12 @@ enum SecretsCmd {
         #[arg(long)]
         rotate_db: bool,
     },
+    /// Rewrap every tenant provider key: HARNESS_MASTER_KEY_PREVIOUS -> HARNESS_MASTER_KEY
+    Rewrap {
+        /// Version number to stamp on rewrapped rows (must match the new key's generation)
+        #[arg(long, default_value_t = 1)]
+        version: i32,
+    },
 }
 
 #[tokio::main]
@@ -145,6 +151,26 @@ async fn main() -> anyhow::Result<()> {
             .await?;
         }
         Command::Secrets { cmd } => match cmd {
+            SecretsCmd::Rewrap { version } => {
+                let old = std::env::var("HARNESS_MASTER_KEY_PREVIOUS").map_err(|_| {
+                    anyhow::anyhow!("HARNESS_MASTER_KEY_PREVIOUS is required for rewrap")
+                })?;
+                let new = std::env::var("HARNESS_MASTER_KEY")
+                    .map_err(|_| anyhow::anyhow!("HARNESS_MASTER_KEY is required for rewrap"))?;
+                let url = std::env::var("DATABASE_ADMIN_URL")
+                    .unwrap_or_else(|_| cfg.database_url.clone());
+                let pool = harness::db::connect(&url).await?;
+                let (rewrapped, failed) =
+                    harness::byok::rewrap_all(&pool, &old, &new, version).await?;
+                println!("rewrapped {rewrapped} secret(s) to master key v{version}");
+                if !failed.is_empty() {
+                    eprintln!("could not rewrap {} secret(s):", failed.len());
+                    for line in &failed {
+                        eprintln!("  {line}");
+                    }
+                    std::process::exit(1);
+                }
+            }
             SecretsCmd::Rotate {
                 file,
                 keep_admin,
@@ -343,19 +369,116 @@ async fn doctor(cfg: &harness::config::Config, live: bool) -> anyhow::Result<()>
             .fetch_one(&pool)
             .await
             .unwrap_or(false);
+            let role_safe: bool = sqlx::query_scalar(
+                "select coalesce(bool_and(not rolsuper and not rolbypassrls), false)
+                   from pg_roles where rolname='harness_app'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(false);
             println!(
                 "  app role      {}",
-                if role {
-                    "harness_app"
+                if role && role_safe {
+                    "harness_app (non-superuser, no RLS bypass)"
+                } else if role {
+                    "harness_app CAN BYPASS RLS — the isolation wall is off"
                 } else {
                     "MISSING (run migrate)"
                 }
             );
+            let forced: i64 = sqlx::query_scalar(
+                "select count(*) from pg_class
+                  where relnamespace = 'public'::regnamespace
+                    and relkind = 'r' and relrowsecurity and relforcerowsecurity",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0);
+            let protected: i64 = sqlx::query_scalar(
+                "select count(*) from pg_class
+                  where relnamespace = 'public'::regnamespace
+                    and relkind = 'r' and relrowsecurity",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0);
+            println!(
+                "  rls           {forced}/{protected} scoped tables FORCEd{}",
+                if forced == protected && protected > 0 {
+                    ""
+                } else {
+                    " — some tables only ENABLE it"
+                }
+            );
+            // Migrations have no applied-table: three markers from the newest files are the
+            // cheapest honest proof that every file replayed successfully.
+            // `::bigint` matters: the CASE sum is int4, and decoding int4 into i64 fails
+            // silently through `unwrap_or(0)` — which is how this check first reported
+            // every migration as missing.
+            let markers: i64 = sqlx::query_scalar(
+                "select ((case when exists(select 1 from information_schema.columns
+                     where table_name='app_secrets' and column_name='key_version') then 1 else 0 end)
+                      + (case when exists(select 1 from information_schema.tables
+                     where table_name='app_contexts') then 1 else 0 end)
+                      + (case when exists(select 1 from information_schema.columns
+                     where table_name='runs' and column_name='context_version') then 1 else 0 end))::bigint",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0);
+            println!(
+                "  migrations    {}",
+                if markers == 3 {
+                    "applied (0001-0008)"
+                } else {
+                    "INCOMPLETE — run `harness migrate`"
+                }
+            );
+            // A secret wrapped with a master key this deployment cannot read is a failure,
+            // not a warning: the first request from that tenant would 500.
+            let unreadable: i64 = sqlx::query_scalar(
+                "select count(*) from app_secrets where not legacy and key_version <> $1",
+            )
+            .bind(cfg.master_key_version)
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(0);
+            if cfg.master_key.trim().is_empty() {
+                println!(
+                    "  master key    NOT SET (BYOK unavailable; tenant keys cannot be stored)"
+                );
+            } else {
+                match harness::crypto::parse_master_key(&cfg.master_key) {
+                    Ok(_) if unreadable == 0 => println!(
+                        "  master key    v{} (ok, every secret readable)",
+                        cfg.master_key_version
+                    ),
+                    Ok(_) => println!(
+                        "  master key    v{} — {unreadable} secret(s) wrapped with another version: `harness secrets rewrap --version {}`",
+                        cfg.master_key_version, cfg.master_key_version
+                    ),
+                    Err(err) => println!("  master key    INVALID: {err}"),
+                }
+            }
         }
         Err(err) => println!("  database      FAILED: {err}"),
     }
     let blobs = harness::blobs::build(cfg).await;
-    println!("  blobs         {} ({})", blobs.backend(), cfg.s3.bucket);
+    // A bucket that lists but cannot store is a deployment that fails at the first upload:
+    // write then read a throwaway object, which is the only honest check.
+    let probe_key = format!("_doctor/{}", uuid::Uuid::new_v4());
+    let reachable =
+        blobs.put(&probe_key, b"ok".to_vec()).await.is_ok() && blobs.get(&probe_key).await.is_ok();
+    println!(
+        "  blobs         {} ({}){}",
+        blobs.backend(),
+        cfg.s3.bucket,
+        if reachable {
+            " — writable"
+        } else {
+            " — UNREACHABLE (check bucket/credentials)"
+        }
+    );
     println!(
         "  llm           {}{}",
         cfg.llm.provider,

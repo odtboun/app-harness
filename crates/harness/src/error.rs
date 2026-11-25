@@ -17,6 +17,9 @@ pub enum AppError {
     Conflict(String),
     #[error("{0}")]
     QuotaExceeded(String),
+    /// `rate_limited` — too many requests from this app right now (not a spend limit).
+    #[error("{0}")]
+    RateLimited(String),
     #[error("{0}")]
     Unprocessable(String),
     /// `media_unsupported` — the modality is not accepted by the configured provider
@@ -72,6 +75,7 @@ impl AppError {
             AppError::NotFound(_) => "not_found",
             AppError::Conflict(_) => "conflict",
             AppError::QuotaExceeded(_) => "quota_exceeded",
+            AppError::RateLimited(_) => "rate_limited",
             AppError::Unprocessable(_) => "unprocessable",
             AppError::MediaUnsupported(_) => "media_unsupported",
             AppError::MediaInvalid(_) => "media_invalid",
@@ -93,6 +97,7 @@ impl IntoResponse for AppError {
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::QuotaExceeded(_) => StatusCode::PAYMENT_REQUIRED,
+            AppError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             // A modality nobody supports is a request the caller can fix, so 422;
             // a mime outside the allowlist is a bad request, so 400; a size is 413.

@@ -285,13 +285,29 @@ pub async fn chat_completions(
         };
 
     if let Err(err) = crate::api::runs::enforce_quota(&state, &tenant, &app_cfg).await {
-        return fail(
-            StatusCode::PAYMENT_REQUIRED,
-            err.to_string(),
-            "insufficient_quota",
-            None,
-            "insufficient_quota",
-        );
+        // Two different refusals, two different OpenAI errors: a spent quota is 402
+        // `insufficient_quota` (do not retry, upgrade), a rate is 429 `rate_limit_exceeded`
+        // (retry with backoff). Collapsing both into 402 tells the wrong client story.
+        return match err.code() {
+            "rate_limited" => (
+                StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "1")],
+                Json(error_body(
+                    err.to_string(),
+                    "rate_limit_error",
+                    None,
+                    "rate_limit_exceeded",
+                )),
+            )
+                .into_response(),
+            _ => fail(
+                StatusCode::PAYMENT_REQUIRED,
+                err.to_string(),
+                "insufficient_quota",
+                None,
+                "insufficient_quota",
+            ),
+        };
     }
 
     let model = object

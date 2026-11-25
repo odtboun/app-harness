@@ -359,6 +359,41 @@ pub(crate) async fn enforce_quota(
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
 
+    // Per-app request rate, before anything is queued: a partner's integration hammering the
+    // deployment is one address and many users, so the bucket is keyed by app.
+    let rps = app_cfg
+        .pointer("/limits/rps")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20) as u32;
+    if !crate::api::limits::allow_app(tenant.app_id, rps) {
+        return Err(AppError::RateLimited(format!(
+            "rate_limited: this app may make {rps} requests/second"
+        )));
+    }
+
+    // An app-level daily cap, separate from the per-user one: it bounds what one partner can
+    // spend on the box in a day even if every one of their users stays under their own cap.
+    let app_daily_limit = app_cfg
+        .pointer("/limits/runs_per_day")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    if app_daily_limit > 0 {
+        let app_scope = Tenant::app(tenant.app_id);
+        let mut tx = db::begin(&state.pool, &app_scope).await?;
+        let count: i64 = sqlx::query_scalar(
+            "select count(*) from runs where app_id = $1 and created_at >= date_trunc('day', now())",
+        )
+        .bind(tenant.app_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if count >= app_daily_limit {
+            return Err(AppError::QuotaExceeded(format!(
+                "quota_exceeded: this app has used its {app_daily_limit} runs for today"
+            )));
+        }
+    }
+
     if daily_limit > 0 {
         let mut tx = db::begin(&state.pool, tenant).await?;
         let count: i64 = sqlx::query_scalar(
