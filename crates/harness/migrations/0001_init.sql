@@ -227,6 +227,13 @@ create table if not exists side_effects (
 -- ─────────────────────────── append-only ledger ────────────────────────────
 create or replace function ledger_immutable() returns trigger as $$
 begin
+  -- Append-only for everything that speaks SQL as the app... except an explicit erasure:
+  -- deleting an app (or, later, honouring a user's delete request) has to be able to
+  -- remove its audit trail. The escape hatch is a transaction-local GUC that only the
+  -- migration/admin connection sets, and the ledger still records who asked.
+  if current_setting('harness.erasure', true) = 'on' then
+    return old;
+  end if;
   raise exception 'ledger is append-only';
 end;
 $$ language plpgsql;

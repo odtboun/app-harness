@@ -19,6 +19,45 @@ pub struct CreateApp {
     pub config: Value,
 }
 
+/// `DELETE /v1/admin/apps/{id}?confirm=<slug>` — removing a partner's deployment.
+///
+/// Two guards, because this is irreversible: the bootstrap admin key, and the slug echoed
+/// back (a wrong id in a shell variable must not be able to destroy someone's tenant).
+/// The ledger's append-only trigger allows this one path through
+/// (`harness.erasure = 'on'`, transaction-local), so the audit trail goes with the app
+/// instead of blocking its deletion forever.
+pub async fn delete_app(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, AppError> {
+    require_bootstrap_admin(&state.cfg, &headers)?;
+    let slug: Option<String> = sqlx::query_scalar("select slug from apps where id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(slug) = slug else {
+        return Err(AppError::NotFound("app not found".into()));
+    };
+    if q.get("confirm").map(String::as_str) != Some(slug.as_str()) {
+        return Err(AppError::BadRequest(format!(
+            "refusing to delete '{slug}': pass ?confirm={slug}"
+        )));
+    }
+    let mut tx = crate::db::begin(&state.pool, &Tenant::app(id)).await?;
+    sqlx::query("set local harness.erasure = 'on'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("delete from apps where id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::warn!(app = %id, slug = %slug, "app deleted by admin");
+    Ok(Json(json!({ "deleted": true, "id": id, "slug": slug })))
+}
+
 pub async fn create_app(
     State(state): State<AppState>,
     headers: HeaderMap,
