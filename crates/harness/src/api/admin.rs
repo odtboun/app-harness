@@ -355,7 +355,11 @@ pub async fn runs(
             'id', id, 'user_id', user_id, 'workflow', workflow, 'status', status,
             'attempts', attempts, 'cost_micros', cost_micros,
             'created_at', created_at, 'finished_at', finished_at,
-            'error', error, 'waiting_on', waiting_on)
+            'error', error, 'waiting_on', waiting_on,
+            'context_version', context_version,
+            -- why a run exists without a user session: shim traffic names its user in the
+            -- request body, and unattributed traffic says so
+            'user_source', input->>'user_source')
          from runs
          where app_id = $1 and ($2::text is null or status = $2)
          order by created_at desc limit $3",

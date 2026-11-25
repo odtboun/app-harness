@@ -602,6 +602,24 @@ fn pick<'a>(seed: u64, options: &[&'a str]) -> &'a str {
 
 /// The tool the mock proposes: the first declared tool, with an argument derived from
 /// the user's last turn so a test can assert the whole round trip without a provider.
+/// The text a provider would see as "the prompt": the message contents, in order. The
+/// shim sends `raw_messages`, so reading only `messages` would count zero tokens for
+/// every shim run and make it look free in the mock.
+pub fn prompt_text(req: &LlmRequest) -> String {
+    if let Some(raw) = &req.raw_messages {
+        return raw
+            .iter()
+            .filter_map(|m| m.get("content").and_then(|c| c.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    req.messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn mock_tool_call(req: &LlmRequest) -> (String, String) {
     let name = req
         .tools
@@ -616,16 +634,28 @@ fn mock_tool_call(req: &LlmRequest) -> (String, String) {
         .rev()
         .find(|m| m.role == "user")
         .map(|m| m.content.chars().take(40).collect::<String>())
+        .or_else(|| {
+            req.raw_messages.as_ref().and_then(|raw| {
+                raw.iter()
+                    .rev()
+                    .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+                    .and_then(|m| m.get("content").and_then(|c| c.as_str()))
+                    .map(|c| c.chars().take(40).collect::<String>())
+            })
+        })
         .unwrap_or_default();
     (name, json!({ "query": query }).to_string())
 }
 
 pub fn mock_text(req: &LlmRequest) -> String {
-    let last = req
-        .messages
-        .last()
-        .map(|m| m.content.clone())
-        .unwrap_or_default();
+    let last = match req.messages.last() {
+        Some(m) if req.raw_messages.is_none() => m.content.clone(),
+        _ => prompt_text(req)
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+    };
     let seed = hash(&format!("{}:{}", req.task, last));
     // a caller that asks for JSON gets JSON, whatever the task is
     if req.json_mode && req.task == "chat" {
@@ -738,11 +768,7 @@ impl Llm for MockLlm {
                 rest = tail;
                 tokio::time::sleep(Duration::from_millis(11)).await;
             }
-            let tokens_in = req
-                .messages
-                .iter()
-                .map(|m| i64::from(crate::prompt::estimate_tokens(&m.content)))
-                .sum::<i64>();
+            let tokens_in = i64::from(crate::prompt::estimate_tokens(&prompt_text(&req)));
             return Ok(LlmOutput {
                 cost_micros: cost_micros(&self.cfg, tokens_in, 8),
                 text: String::new(),
@@ -772,11 +798,7 @@ impl Llm for MockLlm {
             rest = tail;
             tokio::time::sleep(Duration::from_millis(11)).await;
         }
-        let tokens_in = req
-            .messages
-            .iter()
-            .map(|m| i64::from(crate::prompt::estimate_tokens(&m.content)))
-            .sum::<i64>();
+        let tokens_in = i64::from(crate::prompt::estimate_tokens(&prompt_text(&req)));
         let tokens_out = i64::from(crate::prompt::estimate_tokens(&text));
 
         // Simulate the provider's prefix cache the way a real one behaves: the cache

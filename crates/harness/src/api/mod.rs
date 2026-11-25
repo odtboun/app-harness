@@ -16,6 +16,7 @@ pub mod limits;
 pub mod memory;
 pub mod models;
 pub mod notifications;
+pub mod openai;
 pub mod runs;
 pub mod schedules;
 pub mod session;
@@ -41,6 +42,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/runs", post(runs::create).get(runs::list))
         .route("/v1/runs/{id}", get(runs::get_one))
         .route("/v1/runs/{id}/events", get(runs::events))
+        // OpenAI-shaped entry point: a client changes its base URL, nothing else
+        .route("/v1/chat/completions", post(openai::chat_completions))
         .route("/v1/runs/{id}/approve", post(runs::approve))
         .route("/v1/runs/{id}/cancel", post(runs::cancel))
         .route(

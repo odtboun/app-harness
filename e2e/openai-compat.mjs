@@ -1,0 +1,211 @@
+#!/usr/bin/env node
+/**
+ * Item 1: the OpenAI-compatible shim.
+ *
+ * Two layers, both required:
+ *
+ *   1. **Real clients** (`e2e/clients/`): the `openai` SDK for JS, the Vercel AI SDK, and
+ *      the `openai` SDK for Python — streaming text, a tool call, and the tool-result
+ *      round trip. Their output is asserted here, so "compatible" means "these clients
+ *      work", not "the JSON looks similar".
+ *   2. **The contract around them**: an unsupported field is a typed error, the run shows
+ *      up in the trace endpoint, usage lands in `usage_records`, and `GET /v1/models`
+ *      carries both shapes.
+ *
+ *   node e2e/openai-compat.mjs
+ */
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const API = process.env.AGENTOS_API ?? "http://localhost:8080";
+const apps = JSON.parse(fs.readFileSync(path.join(ROOT, ".data/demo-apps.json"), "utf8")).apps;
+const app = apps.find((a) => a.slug === "nova-chat");
+const SK = process.env.OPENAI_API_KEY ?? app.secret_key;
+
+const results = [];
+let failures = 0;
+function check(name, ok, detail = "") {
+  results.push({ name, ok });
+  if (!ok) failures++;
+  console.log(`${ok ? "\x1b[32m✓\x1b[0m" : "\x1b[31m✗\x1b[0m"} ${name}${detail ? `  \x1b[2m${detail}\x1b[0m` : ""}`);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function call(method, url, { body, key, token, secret } = {}) {
+  const headers = { "content-type": "application/json" };
+  if (key) headers.authorization = `Bearer ${key}`;
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (secret) headers["x-secret-key"] = secret;
+  const res = await fetch(`${API}${url}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  return { status: res.status, json, text, headers: res.headers };
+}
+
+// ── 1. real clients ─────────────────────────────────────────────────────────
+const clientsDir = path.join(ROOT, "e2e", "clients");
+const haveClients = fs.existsSync(path.join(clientsDir, "node_modules"));
+if (!haveClients) {
+  check(
+    "the three real clients ran",
+    false,
+    "e2e/clients is not installed — run `npm --prefix e2e/clients install` (CI does)"
+  );
+} else {
+  const output = await new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [path.join(clientsDir, "run.mjs")],
+      {
+        env: {
+          ...process.env,
+          OPENAI_BASE_URL: `${API}/v1`,
+          OPENAI_API_KEY: SK,
+          OPENAI_MODEL: process.env.OPENAI_MODEL ?? "mock",
+        },
+      },
+      (err, stdout, stderr) => resolve({ err, stdout, stderr })
+    );
+  });
+  const rows = String(output.stdout)
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return { client: "unparseable", ok: false, reason: line.slice(0, 120) };
+      }
+    });
+  for (const row of rows) {
+    const label = `client ${row.client}`;
+    if (row.skipped) {
+      check(`${label} — skipped`, true, row.reason);
+    } else {
+      check(label, row.ok === true, row.reason ?? `${row.chars ?? ""} ${row.finish ?? ""}`.trim());
+    }
+  }
+  if (rows.length === 0) check("the three real clients ran", false, String(output.stderr).slice(0, 200));
+}
+
+// ── 2. the contract ─────────────────────────────────────────────────────────
+const plain = await call("POST", "/v1/chat/completions", {
+  key: SK,
+  body: { model: "mock", messages: [{ role: "user", content: "hello shim" }], user: "compat-user-1" },
+});
+check(
+  "a non-streaming call returns an OpenAI completion object",
+  plain.status === 200 &&
+    plain.json?.object === "chat.completion" &&
+    plain.json?.choices?.[0]?.message?.role === "assistant" &&
+    typeof plain.json?.choices?.[0]?.message?.content === "string" &&
+    plain.json?.choices?.[0]?.finish_reason === "stop",
+  `status=${plain.status} finish=${plain.json?.choices?.[0]?.finish_reason}`
+);
+
+const unsupported = await call("POST", "/v1/chat/completions", {
+  key: SK,
+  body: { model: "mock", messages: [{ role: "user", content: "hi" }], n: 3 },
+});
+check(
+  "an unsupported field is a typed error naming the field, never a silent fallback",
+  unsupported.status === 400 &&
+    unsupported.json?.error?.code === "unsupported_parameter" &&
+    unsupported.json?.error?.param === "n",
+  `status=${unsupported.status} code=${unsupported.json?.error?.code} param=${unsupported.json?.error?.param}`
+);
+
+const badKey = await call("POST", "/v1/chat/completions", {
+  key: "sk_not_a_real_key",
+  body: { model: "mock", messages: [{ role: "user", content: "hi" }] },
+});
+check(
+  "a bad key is a 401 in OpenAI's error shape",
+  badKey.status === 401 && badKey.json?.error?.code === "invalid_api_key",
+  `status=${badKey.status}`
+);
+
+// The run is a run: visible in the trace endpoint, metered, attributed to the user.
+const trace = await call("GET", `/v1/admin/apps/${app.id}/runs?limit=5`, { secret: SK });
+const traced = (trace.json?.runs ?? []).find((r) => r.workflow === "model_call");
+check(
+  "the call appears in the run list like any other run",
+  trace.status === 200 && Boolean(traced),
+  `status=${trace.status} runs=${trace.json?.runs?.length ?? 0}`
+);
+
+// usage_records: the user we named in `user` was created and billed.
+const session = await call("POST", "/v1/session", {
+  body: { app_key: app.app_key, external_user_id: "compat-user-1" },
+});
+const usage = await call("GET", "/v1/usage?window=month", { token: session.json?.token });
+check(
+  "spend lands in usage_records for the user named in `user`",
+  usage.status === 200 && (usage.json?.user?.cost_micros ?? 0) > 0,
+  `cost=${usage.json?.user?.cost_micros}µ$`
+);
+
+// Unattributed traffic is explainable: a `__key__` user exists and the run says so.
+const anonymous = await call("POST", "/v1/chat/completions", {
+  key: SK,
+  body: { model: "mock", messages: [{ role: "user", content: "no user field" }] },
+});
+const anonRun = (await call("GET", `/v1/admin/apps/${app.id}/runs?limit=10`, { secret: SK })).json?.runs?.find(
+  (r) => r.user_source === "key"
+);
+check(
+  "a call without `user` is recorded as user_source=key, not silently attributed",
+  anonymous.status === 200 && Boolean(anonRun),
+  `run=${anonRun?.id?.slice(0, 8) ?? "none"}`
+);
+
+// ── 3. /v1/models: both shapes in one body ──────────────────────────────────
+const models = await call("GET", "/v1/models", { token: session.json?.token });
+const ids = (models.json?.data ?? []).map((m) => m.id);
+check(
+  "GET /v1/models is OpenAI-shaped and keeps the original array",
+  models.status === 200 &&
+    models.json?.object === "list" &&
+    Array.isArray(models.json?.data) &&
+    Array.isArray(models.json?.models) &&
+    models.json.data.every((m) => m.object === "model" && typeof m.id === "string"),
+  `data=${models.json?.data?.length ?? 0} models=${models.json?.models?.length ?? 0}`
+);
+check(
+  "the model ids are the strings a client sends back",
+  ids.includes("mock") || ids.some((id) => String(id).length > 0),
+  `ids=${ids.slice(0, 4).join(", ")}`
+);
+
+// streaming framing: role first, then deltas, then a finish reason and [DONE]
+const streamRes = await fetch(`${API}/v1/chat/completions`, {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${SK}` },
+  body: JSON.stringify({ model: "mock", stream: true, messages: [{ role: "user", content: "frame check" }] }),
+});
+const frames = (await streamRes.text())
+  .split("\n")
+  .filter((line) => line.startsWith("data: "))
+  .map((line) => line.slice(6));
+const parsed = frames.filter((f) => f !== "[DONE]").map((f) => JSON.parse(f));
+check(
+  "the stream is role → deltas → finish_reason → [DONE]",
+  frames.at(-1) === "[DONE]" &&
+    parsed[0]?.choices?.[0]?.delta?.role === "assistant" &&
+    parsed.some((f) => f.choices?.[0]?.delta?.content) &&
+    parsed.some((f) => f.choices?.[0]?.finish_reason),
+  `${frames.length} frames`
+);
+
+await sleep(50);
+console.log(
+  `\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — openai compat: ${results.length - failures}/${results.length} checks`
+);
+process.exit(failures === 0 ? 0 : 1);

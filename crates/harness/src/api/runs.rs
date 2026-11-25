@@ -609,6 +609,31 @@ fn is_terminal(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "canceled")
 }
 
+/// The journal read behind both SSE surfaces: the app's own `/v1/runs/{id}/events` and
+/// the OpenAI shim's translator. One query, one ordering, so the two cannot disagree.
+pub async fn poll_events(
+    pool: &sqlx::PgPool,
+    tenant: &Tenant,
+    run_id: Uuid,
+    after: i32,
+) -> Result<(Vec<(i32, String, Value)>, bool), AppError> {
+    let mut tx = db::begin(pool, tenant).await?;
+    let rows: Vec<(i32, String, Value)> = sqlx::query_as(
+        "select seq, type, data from run_events
+         where run_id = $1 and seq > $2 order by seq limit 200",
+    )
+    .bind(run_id)
+    .bind(after)
+    .fetch_all(&mut *tx)
+    .await?;
+    let status: String = sqlx::query_scalar("select status from runs where id = $1")
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((rows, is_terminal(&status)))
+}
+
 async fn fetch_events(st: &StreamState) -> Result<(Vec<(i32, String, Value)>, bool), AppError> {
     let mut tx = db::begin(&st.state.pool, &st.tenant).await?;
     let rows: Vec<(i32, String, Value)> = sqlx::query_as(

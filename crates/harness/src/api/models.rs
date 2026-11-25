@@ -35,24 +35,13 @@ pub fn app_bindings(state: &AppState, app_cfg: &Value) -> Vec<ModelBinding> {
 /// never its value — this route must never leak a credential.
 pub async fn list(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
     let app_cfg = crate::workflows::app_config_for(&state.pool, user.app_id).await;
-    let provider = state.media.provider_name();
-    let models: Vec<Value> = app_bindings(&state, &app_cfg)
-        .iter()
-        .map(|binding| {
-            let reason = binding.unavailable(&state.cfg);
-            json!({
-                "capability": binding.capability,
-                "provider": binding.provider_or(provider),
-                "model": binding.model,
-                "transport": binding.transport,
-                "unit": binding.unit,
-                "price_micros_per_unit": binding.price_micros,
-                "available": reason.is_none(),
-                "reason": reason,
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "models": models })))
+    // One body, two shapes: OpenAI's `{object, data}` for `/v1/chat/completions` clients,
+    // and the original `models` array untouched for everything already reading it.
+    Ok(Json(crate::api::openai::models_payload(
+        &state,
+        &app_cfg,
+        &app_bindings(&state, &app_cfg),
+    )))
 }
 
 #[derive(Deserialize)]
