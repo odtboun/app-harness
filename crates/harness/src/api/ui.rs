@@ -29,7 +29,15 @@ use crate::AppError;
 const COOKIE: &str = "harness_admin";
 
 /// Row shapes, aliased so a query's tuple does not read as a puzzle.
-type RunListRow = (Uuid, String, String, i32, i64, Option<i32>, chrono::DateTime<chrono::Utc>);
+type RunListRow = (
+    Uuid,
+    String,
+    String,
+    i32,
+    i64,
+    Option<i32>,
+    chrono::DateTime<chrono::Utc>,
+);
 type RunHeader = (
     String,
     String,
