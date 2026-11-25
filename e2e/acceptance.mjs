@@ -21,6 +21,10 @@ const SINK = "http://127.0.0.1:8099";
 const appsFile = JSON.parse(fs.readFileSync(path.join(ROOT, ".data/demo-apps.json"), "utf8"));
 const luma = appsFile.apps.find((a) => a.slug === "luma-studio");
 
+// The lease the *worker* is started with, so a printed timing cannot disagree with the
+// thing that produced it (it used to read the parent's env and print the 30 s default).
+const WORKER_LEASE_SECONDS = "5";
+
 const results = [];
 let failures = 0;
 function check(name, ok, detail = "") {
@@ -49,7 +53,7 @@ function startWorker(extraEnv = {}) {
     cwd: ROOT,
     env: {
       ...process.env,
-      LEASE_SECONDS: "5",
+      LEASE_SECONDS: WORKER_LEASE_SECONDS,
       WORKER_CONCURRENCY: "3",
       SIGNAL_WEBHOOK_URL: `${SINK}/events`,
       PUSH_PROVIDER: "expo",
@@ -211,7 +215,7 @@ async function main() {
   check(
     "run resumed after a hard kill without replaying completed work",
     planStep?.status === "completed" && planStep?.attempt === 1,
-    `plan attempt=${planStep?.attempt} · resumed in ${(resumeMs / 1000).toFixed(1)}s (lease ${process.env.LEASE_SECONDS ?? 30}s)`
+    `plan attempt=${planStep?.attempt} · resumed in ${(resumeMs / 1000).toFixed(1)}s (lease ${WORKER_LEASE_SECONDS}s)`
   );
 
   // ── 4. human-in-the-loop gate ─────────────────────────────────────────────
