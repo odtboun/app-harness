@@ -69,3 +69,6 @@ node e2e/openai-compat.mjs
 
 # Partner minting is idempotent and its bundle is true (admin key from the suite env)
 node e2e/partner.mjs
+
+# The operator UI: auth, the three pages, and what they must contain
+node e2e/ui.mjs

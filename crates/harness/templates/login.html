@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}sign in · leftspin{% endblock %}
+{% block content %}
+<h1>Operator sign-in</h1>
+<p class="dim">This UI is served by the same binary as the API. Paste the deployment's
+<code>ADMIN_KEY</code> — the bootstrap key, not an app key.</p>
+<form method="post" action="/admin/ui/login">
+  <input type="password" name="key" placeholder="ADMIN_KEY" autofocus autocomplete="off">
+  <button type="submit">Sign in</button>
+</form>
+{% if has_error %}
+<p class="bad">{{ error }}</p>
+{% endif %}
+{% endblock %}
