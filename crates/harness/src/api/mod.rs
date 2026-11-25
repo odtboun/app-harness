@@ -73,7 +73,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/v1/admin/apps/{id}",
-            get(admin::get_app).patch(admin::patch_app),
+            get(admin::get_app)
+                .patch(admin::patch_app)
+                .delete(admin::delete_app),
         )
         .route("/v1/admin/apps/{id}/rotate-keys", post(admin::rotate_keys))
         .route(

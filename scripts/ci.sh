@@ -66,3 +66,6 @@ node e2e/context.mjs
 echo "▸ openai-compatible surface (openai JS + Vercel AI SDK + openai Python)"
 npm --prefix e2e/clients install --silent --no-audit --no-fund
 node e2e/openai-compat.mjs
+
+# Partner minting is idempotent and its bundle is true (admin key from the suite env)
+node e2e/partner.mjs
