@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}run {{ run.short_id }} · leftspin{% endblock %}
+{% block crumb %}<a href="/admin/ui">apps</a> / <a href="/admin/ui/apps/{{ app.id }}">{{ app.slug }}</a> / {{ run.short_id }}{% endblock %}
+{% block content %}
+<h1>Run {{ run.short_id }} <span class="{{ run.status_class }}">{{ run.status }}</span></h1>
+<p class="dim">
+  {{ run.workflow }} · model {{ run.model }} · context v{{ run.context_version }} ·
+  attempts {{ run.attempts }} · {{ run.cost }} · {{ run.created }} → {{ run.finished }}
+</p>
+
+{% if has_error %}
+<h2>Error</h2>
+<pre class="bad">{{ run.error }}</pre>
+{% endif %}
+
+<h2>Steps</h2>
+<table>
+  <tr><th>#</th><th>step</th><th>status</th><th class="num">attempt</th>
+      <th class="num">latency</th><th class="num">cost</th><th>error</th></tr>
+  {% for s in steps %}
+  <tr>
+    <td class="dim">{{ s.seq }}</td>
+    <td>{{ s.name }}</td>
+    <td class="{{ s.status_class }}">{{ s.status }}</td>
+    <td class="num">{{ s.attempt }}</td>
+    <td class="num">{{ s.latency }}</td>
+    <td class="num">{{ s.cost }}</td>
+    <td class="bad">{{ s.error }}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+{% if !tool_calls.is_empty() %}
+<h2>Tool calls — proposed by the model, executed by the caller</h2>
+<table>
+  <tr><th>id</th><th>function</th><th>arguments</th></tr>
+  {% for t in tool_calls %}
+  <tr><td class="dim">{{ t.id }}</td><td>{{ t.name }}</td><td><pre>{{ t.arguments }}</pre></td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2>Terminal event</h2>
+<pre>{{ terminal }}</pre>
+{% endblock %}

@@ -56,6 +56,7 @@ e2e:
 	@npm --prefix e2e/clients install --silent --no-audit --no-fund
 	@node e2e/openai-compat.mjs
 	@node e2e/partner.mjs
+	@node e2e/ui.mjs
 
 # ── checks that CI runs, so they can run before a push ───────────────────────
 lint:
@@ -100,6 +101,10 @@ e2e-openai:
 # partner minting: idempotent, and the bundle's commands work (item 2)
 e2e-partner:
 	@node e2e/partner.mjs
+
+# the server-rendered operator UI (item 3)
+e2e-ui:
+	@node e2e/ui.mjs
 
 # Against a deployed URL, not localhost: HARNESS_API=https://… ADMIN_KEY=… make smoke
 smoke:

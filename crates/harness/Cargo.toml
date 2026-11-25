@@ -50,3 +50,4 @@ flate2 = "1"
 clap = { version = "4", features = ["derive", "env"] }
 object_store = { version = "0.12", features = ["aws"] }
 bytes = "1"
+askama = "0.14"

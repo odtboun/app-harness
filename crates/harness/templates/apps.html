@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}apps · leftspin{% endblock %}
+{% block crumb %}operator{% endblock %}
+{% block content %}
+<h1>Apps</h1>
+{% if apps.is_empty() %}
+<p class="dim">No apps yet. <code>leftspin init</code> creates one.</p>
+{% else %}
+<table>
+  <tr>
+    <th>app</th><th class="num">users</th><th class="num">protected</th>
+    <th class="num">runs</th><th class="num">spend, month</th>
+  </tr>
+  {% for a in apps %}
+  <tr>
+    <td><a href="/admin/ui/apps/{{ a.id }}">{{ a.name }}</a> <span class="dim">{{ a.slug }}</span></td>
+    <td class="num">{{ a.users }}</td>
+    <td class="num">{{ a.protected_users }}</td>
+    <td class="num">{{ a.runs }}</td>
+    <td class="num">{{ a.spend }}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="dim" style="margin-top:14px">spend is this calendar month, from <code>usage_records</code>.</p>
+{% endif %}
+{% endblock %}

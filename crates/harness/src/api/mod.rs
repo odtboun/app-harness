@@ -20,6 +20,7 @@ pub mod openai;
 pub mod runs;
 pub mod schedules;
 pub mod session;
+pub mod ui;
 pub mod usage;
 
 pub fn router(state: AppState) -> Router {
@@ -44,6 +45,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/runs/{id}/events", get(runs::events))
         // OpenAI-shaped entry point: a client changes its base URL, nothing else
         .route("/v1/chat/completions", post(openai::chat_completions))
+        // The operator's view: same binary, server-rendered, cookie from the admin key
+        .route("/admin/ui", get(ui::apps))
+        .route(
+            "/admin/ui/login",
+            get(ui::login_page).post(ui::login_submit),
+        )
+        .route("/admin/ui/apps/{id}", get(ui::app))
+        .route("/admin/ui/apps/{id}/runs/{run_id}", get(ui::run))
         .route("/v1/runs/{id}/approve", post(runs::approve))
         .route("/v1/runs/{id}/cancel", post(runs::cancel))
         .route(
