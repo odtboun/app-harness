@@ -1,0 +1,11 @@
+{
+  "name": "harness-e2e-clients",
+  "private": true,
+  "type": "module",
+  "description": "Real OpenAI-shaped clients run against a local App Harness in e2e/openai-compat.mjs",
+  "dependencies": {
+    "@ai-sdk/openai": "^2.0.0",
+    "ai": "^5.0.0",
+    "openai": "^5.0.0"
+  }
+}

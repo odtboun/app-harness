@@ -137,6 +137,24 @@ pub async fn limit(
     }
 }
 
+/// The per-app bucket: a partner's server may be one address with thousands of users, so
+/// an IP limit is the wrong shape for abuse coming through one integration. `rps` comes
+/// from the app's own `limits.rps`, defaulting to 20.
+pub fn allow_app(app_id: uuid::Uuid, rps: u32) -> bool {
+    if rps == 0 {
+        return true;
+    }
+    let now = Instant::now();
+    let burst = (rps as f64 * 2.0).max(4.0);
+    let mut map = match buckets().lock() {
+        Ok(map) => map,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    map.entry(format!("app:{app_id}"))
+        .or_insert_with(|| Bucket::new(burst, now))
+        .allow(rps as f64, burst, now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

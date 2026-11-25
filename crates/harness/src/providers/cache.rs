@@ -30,7 +30,16 @@ fn key_for(req: &LlmRequest) -> String {
         "temperature": req.temperature,
         "max_tokens": req.max_tokens,
         "json_mode": req.json_mode,
+        // A tool request and a plain one with the same messages are *different*
+        // questions; without these, a cached text answer would be served to a caller
+        // that asked for a tool call.
+        "tools": req.tools,
+        "tool_choice": req.tool_choice,
+        "response_format": req.response_format,
+        "stop": req.stop,
+        "top_p": req.top_p,
         "messages": req.messages,
+        "raw_messages": req.raw_messages,
         "attachments": attachments,
     });
     let mut hasher = Sha256::new();
@@ -127,7 +136,7 @@ pub async fn complete(io: &StepIo, req: LlmRequest, delta: DeltaSink) -> anyhow:
             Err(_) => return io.llm.complete(req, delta).await,
         };
         // keep the client's stream alive: deliver the cached text as one delta
-        delta(&output.text);
+        delta(crate::providers::llm::LlmDelta::Text(output.text.clone()));
         let saved = output.cost_micros;
         let replay = LlmOutput {
             cost_micros: 0,
@@ -215,6 +224,7 @@ mod tests {
             json_mode: false,
             task: "chat".into(),
             attachments,
+            ..Default::default()
         }
     }
 

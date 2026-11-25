@@ -19,6 +19,45 @@ pub struct CreateApp {
     pub config: Value,
 }
 
+/// `DELETE /v1/admin/apps/{id}?confirm=<slug>` — removing a partner's deployment.
+///
+/// Two guards, because this is irreversible: the bootstrap admin key, and the slug echoed
+/// back (a wrong id in a shell variable must not be able to destroy someone's tenant).
+/// The ledger's append-only trigger allows this one path through
+/// (`harness.erasure = 'on'`, transaction-local), so the audit trail goes with the app
+/// instead of blocking its deletion forever.
+pub async fn delete_app(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, AppError> {
+    require_bootstrap_admin(&state.cfg, &headers)?;
+    let slug: Option<String> = sqlx::query_scalar("select slug from apps where id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(slug) = slug else {
+        return Err(AppError::NotFound("app not found".into()));
+    };
+    if q.get("confirm").map(String::as_str) != Some(slug.as_str()) {
+        return Err(AppError::BadRequest(format!(
+            "refusing to delete '{slug}': pass ?confirm={slug}"
+        )));
+    }
+    let mut tx = crate::db::begin(&state.pool, &Tenant::app(id)).await?;
+    sqlx::query("set local harness.erasure = 'on'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("delete from apps where id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::warn!(app = %id, slug = %slug, "app deleted by admin");
+    Ok(Json(json!({ "deleted": true, "id": id, "slug": slug })))
+}
+
 pub async fn create_app(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -355,7 +394,11 @@ pub async fn runs(
             'id', id, 'user_id', user_id, 'workflow', workflow, 'status', status,
             'attempts', attempts, 'cost_micros', cost_micros,
             'created_at', created_at, 'finished_at', finished_at,
-            'error', error, 'waiting_on', waiting_on)
+            'error', error, 'waiting_on', waiting_on,
+            'context_version', context_version,
+            -- why a run exists without a user session: shim traffic names its user in the
+            -- request body, and unattributed traffic says so
+            'user_source', input->>'user_source')
          from runs
          where app_id = $1 and ($2::text is null or status = $2)
          order by created_at desc limit $3",
@@ -407,6 +450,96 @@ pub async fn ledger(
     Ok(Json(
         json!({ "entries": rows, "verification": verification }),
     ))
+}
+
+/// `GET /v1/admin/apps/{id}/secrets` — names and versions, never values.
+pub async fn list_secrets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let secrets = crate::byok::list(&state.pool, &Tenant::app(id))
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    Ok(Json(json!({ "secrets": secrets })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct PutSecret {
+    pub value: String,
+}
+
+/// `PUT /v1/admin/apps/{id}/secrets/{name}` — the value goes in, ciphertext stays.
+pub async fn put_secret(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(Uuid, String)>,
+    Json(body): Json<PutSecret>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let version = crate::byok::put(
+        &state.pool,
+        &state.cfg,
+        &Tenant::app(id),
+        &name,
+        &body.value,
+    )
+    .await
+    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    // The ledger records that a key changed, never which key and never a prefix of it.
+    db::ledger_append(
+        &state.pool,
+        &Tenant::app(id),
+        None,
+        "admin",
+        "app.secret_set",
+        "app_secret",
+        json!({ "name": name, "key_version": version }),
+    )
+    .await?;
+    Ok(Json(json!({ "name": name, "key_version": version })))
+}
+
+/// `POST /v1/admin/apps/{id}/secrets/{name}/verify` — can this deployment decrypt it?
+///
+/// The value never leaves the server; the answer is "readable" or the error. This is what
+/// an operator needs after a rotation, and what a test can assert on without a plaintext.
+pub async fn verify_secret(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(Uuid, String)>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    match crate::byok::get(&state.pool, &state.cfg, &Tenant::app(id), &name).await {
+        Ok(Some(value)) => Ok(Json(json!({ "readable": true, "bytes": value.len() }))),
+        Ok(None) => Err(AppError::NotFound(format!("no secret named '{name}'"))),
+        Err(err) => Ok(Json(json!({ "readable": false, "error": err.to_string() }))),
+    }
+}
+
+pub async fn delete_secret(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(Uuid, String)>,
+) -> Result<Json<Value>, AppError> {
+    require_app_secret(&state, id, &headers).await?;
+    let deleted = crate::byok::delete(&state.pool, &Tenant::app(id), &name)
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    if deleted {
+        db::ledger_append(
+            &state.pool,
+            &Tenant::app(id),
+            None,
+            "admin",
+            "app.secret_deleted",
+            "app_secret",
+            json!({ "name": name }),
+        )
+        .await?;
+    }
+    Ok(Json(json!({ "deleted": deleted })))
 }
 
 pub async fn signals(

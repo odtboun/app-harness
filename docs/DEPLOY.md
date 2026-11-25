@@ -92,6 +92,29 @@ ssh root@your-host 'cd /opt/leftspin && ./bootstrap.sh api.example.com'
 
 Point an A record at the host before running: Caddy needs the domain to resolve.
 
+### The single-box runbook (the shape to run for a few partners)
+
+One 2 vCPU / 4 GB box carries ~100–200 concurrent SSE streams, the worker, and Postgres. The layout
+that survives contact with a first incident:
+
+1. **DNS behind Cloudflare, proxy on.** Caddy still terminates TLS with a real certificate (Cloudflare
+   in *Full (strict)*), so the origin is verified and the client sees a CDN address. Two settings matter:
+   keep **SSE un-buffered** (Cloudflare does not buffer `text/event-stream`, but a Page Rule that caches
+   `/v1/*` would break it — do not add one), and set the origin's `real_ip_header CF-Connecting-IP` so the
+   rate limiter buckets by client rather than by Cloudflare edge.
+2. **Blobs in R2, not on the box.** `S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com`,
+   `S3_BUCKET=app-harness-artifacts`, `S3_REGION=auto`. R2 has no egress fee, which is the difference
+   between a $5 box and a $40 bill when a partner serves images. Artifacts still go through presigned
+   URLs, so nothing is public.
+3. **Backups off the box**, to R2 as well (`BACKUP_S3_URL=s3://leftspin-backups/db`) and a nightly timer
+   — see §Backups.
+4. **The database stays on the box** until it hurts: one Postgres, one volume, `EXIT` on disk pressure.
+   The failure that ends this arrangement is not query load, it is disk (artifacts in R2 fix that) or a
+   single box dying — which is why the backup drill is not optional.
+5. **`harness doctor` after every deploy.** It fails loudly on an RLS-bypassing role, a table that only
+   ENABLEs RLS, an unreachable bucket, a master key that cannot read its own secrets, or a missing
+   migration.
+
 ---
 
 ## 3. Your laptop
@@ -170,6 +193,45 @@ atomically at mode 0600 and keys the tool does not own are preserved.
 What rotation does, verified on a running stack: every session token minted with the old
 `JWT_SECRET` is rejected (`401`) after the restart, and a fresh `/v1/session` works. Artifact
 URLs signed with the old secret stop working at the same moment.
+
+## Tenant provider keys (BYOK)
+
+A partner can bring their own provider key. It lives in `app_secrets`, encrypted at rest with
+`HARNESS_MASTER_KEY`, and is decrypted per request for the tenant that is running — never in the
+environment, never in a journal, never in a log.
+
+```bash
+openssl rand -base64 32                      # HARNESS_MASTER_KEY, once per deployment
+curl -X PUT $API/v1/admin/apps/$APP/secrets/llm_api_key \
+  -H "x-secret-key: $SK" -H 'content-type: application/json' -d '{"value":"sk-or-v1-…"}'
+curl $API/v1/admin/apps/$APP/secrets -H "x-secret-key: $SK"          # names + versions, never values
+curl -X POST $API/v1/admin/apps/$APP/secrets/llm_api_key/verify -H "x-secret-key: $SK"
+```
+
+**How it is stored.** Each secret gets its own random data key; the payload is AES-256-GCM under that
+data key, and the data key is AES-256-GCM under the master key (`nonce`, `ciphertext`, `wrapped_key`,
+`wrap_nonce`, `key_version`). Rewrapping a data key touches ~60 bytes and never re-encrypts the payload,
+which is why rotation is a one-pass operation rather than a rewrite.
+
+**Rotation.**
+
+```bash
+# .env: keep the old key for reads, add the new one, bump the version
+HARNESS_MASTER_KEY_PREVIOUS=<old>
+HARNESS_MASTER_KEY=<new>
+HARNESS_MASTER_KEY_VERSION=2
+
+harness secrets rewrap --version 2      # payloads untouched, data keys moved
+# restart, confirm `harness doctor` says every secret is readable, then delete the PREVIOUS line
+```
+
+A row that cannot be unwrapped is reported and left alone — a rotation that half-fails must not destroy
+the secrets it could not read, and the command exits non-zero. `harness doctor` fails loudly when a
+secret exists with a `key_version` this deployment cannot unwrap.
+
+**Boundary.** This protects *tenant* provider keys. The deployment's own infrastructure secrets (database
+URL, S3 credentials, admin key) stay in the environment and are out of scope: no KMS, no HSM, no per-user
+keys in v0.1.
 
 ## Backups
 
@@ -255,3 +317,14 @@ migration that changes a table the drill counts. If it prints zeros, the deploym
 whatever the directory listing says. This is the same rule as PITR in
 [`ARCHITECTURE_STAGES.md`](ARCHITECTURE_STAGES.md) §2: durability is not replication, and a backup is not
 a backup until it has been restored.
+
+### Drill log
+
+| Date | Dump | Contents | Drill |
+|---|---|---|---|
+| 2026-11-25 | 21.6 MB, 149 archive entries | 19 tables | **PASS** — restored `runs`, `ledger`, `usage_records`; 8,775 ledger rows; chain head `54b3dd60…`; scratch DB dropped |
+| 2026-11-18 | 8.9 MB, 146 entries | 19 tables | **PASS** — 6,930 ledger rows, chain head present |
+
+Both runs were `scripts/backup.sh` → `scripts/restore-drill.sh` against Postgres 16.14, with no manual
+steps between them. A new row belongs here after any change to the dump format, the volume layout, or the
+Postgres image — the table is the evidence, not the scripts' existence.

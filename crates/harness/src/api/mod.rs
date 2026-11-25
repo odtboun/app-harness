@@ -16,9 +16,11 @@ pub mod limits;
 pub mod memory;
 pub mod models;
 pub mod notifications;
+pub mod openai;
 pub mod runs;
 pub mod schedules;
 pub mod session;
+pub mod ui;
 pub mod usage;
 
 pub fn router(state: AppState) -> Router {
@@ -41,6 +43,16 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/runs", post(runs::create).get(runs::list))
         .route("/v1/runs/{id}", get(runs::get_one))
         .route("/v1/runs/{id}/events", get(runs::events))
+        // OpenAI-shaped entry point: a client changes its base URL, nothing else
+        .route("/v1/chat/completions", post(openai::chat_completions))
+        // The operator's view: same binary, server-rendered, cookie from the admin key
+        .route("/admin/ui", get(ui::apps))
+        .route(
+            "/admin/ui/login",
+            get(ui::login_page).post(ui::login_submit),
+        )
+        .route("/admin/ui/apps/{id}", get(ui::app))
+        .route("/admin/ui/apps/{id}/runs/{run_id}", get(ui::run))
         .route("/v1/runs/{id}/approve", post(runs::approve))
         .route("/v1/runs/{id}/cancel", post(runs::cancel))
         .route(
@@ -70,9 +82,20 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/v1/admin/apps/{id}",
-            get(admin::get_app).patch(admin::patch_app),
+            get(admin::get_app)
+                .patch(admin::patch_app)
+                .delete(admin::delete_app),
         )
         .route("/v1/admin/apps/{id}/rotate-keys", post(admin::rotate_keys))
+        .route("/v1/admin/apps/{id}/secrets", get(admin::list_secrets))
+        .route(
+            "/v1/admin/apps/{id}/secrets/{name}",
+            axum::routing::put(admin::put_secret).delete(admin::delete_secret),
+        )
+        .route(
+            "/v1/admin/apps/{id}/secrets/{name}/verify",
+            post(admin::verify_secret),
+        )
         .route(
             "/v1/admin/apps/{id}/context",
             get(admin::get_context).post(admin::put_context),

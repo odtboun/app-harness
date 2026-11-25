@@ -18,7 +18,8 @@ Canonical entry point for coding agents: [AGENTS.md](https://github.com/odtboun/
 
 ```
 POST /v1/session      pk + external user id -> short-lived JWT
-POST /v1/runs         workflow: chat | studio_job | subscription_audit
+POST /v1/runs         workflow: chat | studio_job | subscription_audit | model_call
+POST /v1/chat/completions  OpenAI-compatible (secret key as Bearer; tools pass through)
 GET  /v1/runs/{id}/events?after=<seq>   SSE, resumable
 POST /v1/runs/{id}/approve              human-in-the-loop gate
 POST /v1/schedules    cron or every_seconds

@@ -359,6 +359,41 @@ pub(crate) async fn enforce_quota(
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
 
+    // Per-app request rate, before anything is queued: a partner's integration hammering the
+    // deployment is one address and many users, so the bucket is keyed by app.
+    let rps = app_cfg
+        .pointer("/limits/rps")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20) as u32;
+    if !crate::api::limits::allow_app(tenant.app_id, rps) {
+        return Err(AppError::RateLimited(format!(
+            "rate_limited: this app may make {rps} requests/second"
+        )));
+    }
+
+    // An app-level daily cap, separate from the per-user one: it bounds what one partner can
+    // spend on the box in a day even if every one of their users stays under their own cap.
+    let app_daily_limit = app_cfg
+        .pointer("/limits/runs_per_day")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    if app_daily_limit > 0 {
+        let app_scope = Tenant::app(tenant.app_id);
+        let mut tx = db::begin(&state.pool, &app_scope).await?;
+        let count: i64 = sqlx::query_scalar(
+            "select count(*) from runs where app_id = $1 and created_at >= date_trunc('day', now())",
+        )
+        .bind(tenant.app_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if count >= app_daily_limit {
+            return Err(AppError::QuotaExceeded(format!(
+                "quota_exceeded: this app has used its {app_daily_limit} runs for today"
+            )));
+        }
+    }
+
     if daily_limit > 0 {
         let mut tx = db::begin(&state.pool, tenant).await?;
         let count: i64 = sqlx::query_scalar(
@@ -607,6 +642,31 @@ pub async fn events(
 
 fn is_terminal(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "canceled")
+}
+
+/// The journal read behind both SSE surfaces: the app's own `/v1/runs/{id}/events` and
+/// the OpenAI shim's translator. One query, one ordering, so the two cannot disagree.
+pub async fn poll_events(
+    pool: &sqlx::PgPool,
+    tenant: &Tenant,
+    run_id: Uuid,
+    after: i32,
+) -> Result<(Vec<(i32, String, Value)>, bool), AppError> {
+    let mut tx = db::begin(pool, tenant).await?;
+    let rows: Vec<(i32, String, Value)> = sqlx::query_as(
+        "select seq, type, data from run_events
+         where run_id = $1 and seq > $2 order by seq limit 200",
+    )
+    .bind(run_id)
+    .bind(after)
+    .fetch_all(&mut *tx)
+    .await?;
+    let status: String = sqlx::query_scalar("select status from runs where id = $1")
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((rows, is_terminal(&status)))
 }
 
 async fn fetch_events(st: &StreamState) -> Result<(Vec<(i32, String, Value)>, bool), AppError> {
