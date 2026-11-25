@@ -46,6 +46,14 @@ cargo build --quiet
 ./target/debug/harness seed > "$DATA/seed.json"
 say "migrations + demo apps"
 
+# The seed writes .data/demo-apps.json when it creates an app. If a key is rotated
+# afterwards (`harness secrets rotate`), the file keeps the old key and the
+# documented `leftspin push --secret-key` answers 403 — a truth bug in the docs
+# path, not a cosmetic one. Repair in place: keep the data, make the file true.
+if [ -f "$DATA/demo-apps.json" ]; then
+  python3 "$ROOT/scripts/repair-demo-keys.py" "$DATA/demo-apps.json" app_harness || true
+fi
+
 # ── client config (Expo reads EXPO_PUBLIC_* at bundle time) ─────────────────
 if [ -f "$DATA/demo-apps.json" ]; then
   python3 - "$DATA/demo-apps.json" "$ROOT/apps/demo-mobile/.env.local" <<'PY'

@@ -45,6 +45,9 @@ migrate:
 seed:
 	@./target/debug/harness seed >/dev/null && echo "seeded (.data/demo-apps.json)"
 
+conformance:
+	@node e2e/conformance.mjs
+
 e2e:
 	@npm --prefix packages/client-ts run build
 	@cargo test --lib
