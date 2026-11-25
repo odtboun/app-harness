@@ -52,6 +52,7 @@ e2e:
 	@node e2e/acceptance.mjs
 	@node e2e/workbench.mjs
 	@node e2e/stage0.mjs
+	@node e2e/context.mjs
 
 # ── checks that CI runs, so they can run before a push ───────────────────────
 lint:
@@ -83,6 +84,10 @@ e2e-workbench:
 
 e2e-stage0:
 	@node e2e/stage0.mjs
+
+# model_call honours the active app context (item 4)
+e2e-context:
+	@node e2e/context.mjs
 
 # Against a deployed URL, not localhost: HARNESS_API=https://… ADMIN_KEY=… make smoke
 smoke:

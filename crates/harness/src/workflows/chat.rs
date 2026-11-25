@@ -310,9 +310,13 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
                     pump_io.emit("token", json!({ "delta": delta })).await;
                 }
             });
-            let sink: crate::providers::llm::DeltaSink = std::sync::Arc::new(move |delta: &str| {
-                let _ = tx.send(delta.to_string());
-            });
+            let sink: crate::providers::llm::DeltaSink =
+                std::sync::Arc::new(move |delta: crate::providers::llm::LlmDelta| {
+                    // chat never sends tools, so a tool fragment cannot arrive here
+                    if let Some(text) = delta.text() {
+                        let _ = tx.send(text.to_string());
+                    }
+                });
             let out = crate::providers::cache::complete(&io, req.clone(), sink)
                 .await
                 .map_err(to_app_error)?;

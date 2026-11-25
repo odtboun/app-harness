@@ -465,6 +465,7 @@ async fn probe_providers(cfg: &harness::config::Config) {
             json_mode: false,
             task: "probe".into(),
             attachments: Vec::new(),
+            ..Default::default()
         };
         let started = Instant::now();
         match provider.complete(req, Arc::new(|_| {})).await {

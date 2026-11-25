@@ -93,6 +93,51 @@ pub struct LlmRequest {
     /// The resolved attachments referenced by content parts on the user turn. Bytes
     /// live here, never in the journal or the prefix (MEDIA.md §10.2).
     pub attachments: Vec<Attachment>,
+    /// Provider-shaped messages, forwarded **verbatim** when set. The OpenAI shim uses
+    /// this so that assistant turns carrying `tool_calls` and `role: "tool"` turns
+    /// carrying `tool_call_id` round-trip byte for byte: modelling every field of
+    /// OpenAI's message grammar here would be a parser that drifts from the spec.
+    /// `messages` is ignored when this is present.
+    pub raw_messages: Option<Vec<Value>>,
+    /// OpenAI-shaped tool declarations, passed through **verbatim**. The App Harness
+    /// never executes a tool and never validates its arguments: the model proposes,
+    /// the caller runs it and sends the result back as a `role: "tool"` message. That
+    /// is why none of this needs a credential handle — no secret passes through here.
+    pub tools: Vec<Value>,
+    /// `"auto"` | `"none"` | `"required"` | `{"type":"function","function":{"name":…}}`
+    pub tool_choice: Option<Value>,
+    /// A string or an array of up to four strings, as OpenAI accepts it.
+    pub stop: Option<Value>,
+    pub top_p: Option<f32>,
+    /// `{"type":"json_object"}` or `{"type":"json_schema",…}`, again verbatim. Wins
+    /// over `json_mode`, which is the older shorthand the shipped workflows use.
+    pub response_format: Option<Value>,
+    /// OpenAI's end-user identifier — mapped to our external user id, never trusted for
+    /// metering on its own (the run's tenant is the authority).
+    pub user: Option<String>,
+}
+
+impl Default for LlmRequest {
+    /// Only for tests and the struct-update shorthand (`..Default::default()`). The
+    /// shipped paths build a request through `workflows::request`.
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            messages: Vec::new(),
+            temperature: 0.7,
+            max_tokens: 1024,
+            json_mode: false,
+            task: "chat".into(),
+            attachments: Vec::new(),
+            raw_messages: None,
+            tools: Vec::new(),
+            tool_choice: None,
+            stop: None,
+            top_p: None,
+            response_format: None,
+            user: None,
+        }
+    }
 }
 
 impl LlmRequest {
@@ -123,9 +168,75 @@ pub struct LlmOutput {
     /// Input tokens written into the provider's cache (Anthropic-style providers).
     #[serde(default)]
     pub cache_write_tokens: i64,
+    /// Tools the model asked the caller to run. **Nothing here has been executed.**
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCall>,
+    /// `"stop"` | `"length"` | `"tool_calls"` | `"content_filter"` — forwarded so a
+    /// client can tell a truncated answer from a finished one.
+    #[serde(default)]
+    pub finish_reason: String,
 }
 
-pub type DeltaSink = Arc<dyn Fn(&str) + Send + Sync>;
+/// One tool call the model proposed, in OpenAI's shape. `arguments` is a JSON *string*,
+/// accumulated from stream fragments, not an object: it is the caller's job to parse it,
+/// and re-serialising an object here would silently normalise what the model produced.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub function: FunctionCall,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionCall {
+    pub name: String,
+    pub arguments: String,
+}
+
+impl ToolCall {
+    pub fn function(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: name.into(),
+                arguments: arguments.into(),
+            },
+        }
+    }
+}
+
+/// What a provider call emits while it runs. Text is the common case; a tool-call
+/// fragment carries the raw OpenAI delta pieces so a streaming client can print the
+/// arguments as they arrive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LlmDelta {
+    Text(String),
+    /// `index` is the position in the final `tool_calls` array; `id` and `name` arrive
+    /// on the first fragment only, `arguments` on every one.
+    ToolCall {
+        index: i64,
+        id: Option<String>,
+        name: Option<String>,
+        arguments: String,
+    },
+}
+
+impl LlmDelta {
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            LlmDelta::Text(text) => Some(text.as_str()),
+            LlmDelta::ToolCall { .. } => None,
+        }
+    }
+}
+
+pub type DeltaSink = Arc<dyn Fn(LlmDelta) + Send + Sync>;
 
 #[async_trait]
 pub trait Llm: Send + Sync {
@@ -182,6 +293,11 @@ fn audio_format(mime: &str) -> Option<&'static str> {
 ///   (or an audio mime the provider cannot take) is `media_unsupported`. Both are raised
 ///   here, before the HTTP request, per MEDIA.md §5 and §10.3.
 pub fn messages_json(req: &LlmRequest) -> anyhow::Result<Value> {
+    // Passthrough: the caller already speaks the provider's grammar. Validated only for
+    // shape (an array), never rewritten — a normalised message is a different request.
+    if let Some(raw) = &req.raw_messages {
+        return Ok(Value::Array(raw.clone()));
+    }
     let mut by_id: std::collections::HashMap<String, &Attachment> =
         std::collections::HashMap::new();
     for attachment in &req.attachments {
@@ -268,6 +384,25 @@ impl Llm for OpenRouter {
         if req.json_mode {
             body["response_format"] = json!({ "type": "json_object" });
         }
+        // Passthrough fields. An explicit `response_format` wins over the shorthand.
+        if let Some(format) = &req.response_format {
+            body["response_format"] = format.clone();
+        }
+        if !req.tools.is_empty() {
+            body["tools"] = json!(req.tools);
+            if let Some(choice) = &req.tool_choice {
+                body["tool_choice"] = choice.clone();
+            }
+        }
+        if let Some(stop) = &req.stop {
+            body["stop"] = stop.clone();
+        }
+        if let Some(top_p) = req.top_p {
+            body["top_p"] = json!(top_p);
+        }
+        if let Some(user) = &req.user {
+            body["user"] = json!(user);
+        }
 
         let mut resp = self
             .client
@@ -311,6 +446,10 @@ impl Llm for OpenRouter {
         let mut text = String::new();
         let mut cache_read: i64 = 0;
         let (mut tokens_in, mut tokens_out) = (0i64, 0i64);
+        // tool calls are assembled by index: the first fragment carries id + name, the
+        // rest carry pieces of the arguments string
+        let mut calls: std::collections::BTreeMap<i64, ToolCall> = Default::default();
+        let mut finish_reason = String::new();
 
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
@@ -345,19 +484,66 @@ impl Llm for OpenRouter {
                             .and_then(|t| t.as_i64())
                             .unwrap_or(tokens_out);
                     }
+                    if let Some(reason) = v
+                        .pointer("/choices/0/finish_reason")
+                        .and_then(|r| r.as_str())
+                    {
+                        finish_reason = reason.to_string();
+                    }
+                    if let Some(fragments) = v
+                        .pointer("/choices/0/delta/tool_calls")
+                        .and_then(|c| c.as_array())
+                    {
+                        for fragment in fragments {
+                            let index = fragment.get("index").and_then(|i| i.as_i64()).unwrap_or(0);
+                            let id = fragment.get("id").and_then(|i| i.as_str());
+                            let name = fragment.pointer("/function/name").and_then(|n| n.as_str());
+                            let arguments = fragment
+                                .pointer("/function/arguments")
+                                .and_then(|a| a.as_str())
+                                .unwrap_or("");
+                            let entry = calls.entry(index).or_insert_with(|| ToolCall {
+                                kind: "function".into(),
+                                ..Default::default()
+                            });
+                            if let Some(id) = id {
+                                entry.id = id.to_string();
+                            }
+                            if let Some(name) = name {
+                                entry.function.name = name.to_string();
+                            }
+                            entry.function.arguments.push_str(arguments);
+                            delta(LlmDelta::ToolCall {
+                                index,
+                                id: id.map(str::to_string),
+                                name: name.map(str::to_string),
+                                arguments: arguments.to_string(),
+                            });
+                        }
+                    }
                     if let Some(delta_text) = v
                         .pointer("/choices/0/delta/content")
                         .and_then(|c| c.as_str())
                         .filter(|s| !s.is_empty())
                     {
                         text.push_str(delta_text);
-                        delta(delta_text);
+                        delta(LlmDelta::Text(delta_text.to_string()));
                     }
                 }
             }
         }
 
         let cost = cost_micros(&self.cfg, tokens_in, tokens_out);
+        let tool_calls: Vec<ToolCall> = calls.into_values().collect();
+        let finish_reason = if finish_reason.is_empty() {
+            if tool_calls.is_empty() {
+                "stop".to_string()
+            } else {
+                "tool_calls".to_string()
+            }
+        } else {
+            finish_reason
+        };
         Ok(LlmOutput {
             text,
             tokens_in,
@@ -368,6 +554,8 @@ impl Llm for OpenRouter {
             cached: false,
             cache_read_tokens: cache_read,
             cache_write_tokens: 0,
+            tool_calls,
+            finish_reason,
         })
     }
 
@@ -410,6 +598,26 @@ fn hash(s: &str) -> u64 {
 
 fn pick<'a>(seed: u64, options: &[&'a str]) -> &'a str {
     options[(seed as usize) % options.len()]
+}
+
+/// The tool the mock proposes: the first declared tool, with an argument derived from
+/// the user's last turn so a test can assert the whole round trip without a provider.
+fn mock_tool_call(req: &LlmRequest) -> (String, String) {
+    let name = req
+        .tools
+        .first()
+        .and_then(|tool| tool.pointer("/function/name"))
+        .and_then(|name| name.as_str())
+        .unwrap_or("lookup")
+        .to_string();
+    let query = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.chars().take(40).collect::<String>())
+        .unwrap_or_default();
+    (name, json!({ "query": query }).to_string())
 }
 
 pub fn mock_text(req: &LlmRequest) -> String {
@@ -495,6 +703,61 @@ pub fn mock_text(req: &LlmRequest) -> String {
 #[async_trait]
 impl Llm for MockLlm {
     async fn complete(&self, req: LlmRequest, delta: DeltaSink) -> anyhow::Result<LlmOutput> {
+        // A model with tools in front of it asks for one, then — once the caller has sent
+        // the result back as `role: "tool"` — answers in text. That two-turn shape is what
+        // the OpenAI shim's tests need, and it is what a real model does.
+        let already_has_result = req.messages.iter().any(|m| m.role == "tool");
+        let wants_tool = !req.tools.is_empty()
+            && !already_has_result
+            && req
+                .tool_choice
+                .as_ref()
+                .and_then(|c| c.as_str())
+                .map(|c| c != "none")
+                .unwrap_or(true);
+
+        if wants_tool {
+            let (name, arguments) = mock_tool_call(&req);
+            // stream the arguments in fragments, the way a provider does
+            let mut rest = arguments.as_str();
+            let mut first = true;
+            while !rest.is_empty() {
+                let take = rest
+                    .char_indices()
+                    .nth(5)
+                    .map(|(i, _)| i)
+                    .unwrap_or(rest.len());
+                let (chunk, tail) = rest.split_at(take);
+                delta(LlmDelta::ToolCall {
+                    index: 0,
+                    id: first.then(|| "call_mock_1".to_string()),
+                    name: first.then(|| name.clone()),
+                    arguments: chunk.to_string(),
+                });
+                first = false;
+                rest = tail;
+                tokio::time::sleep(Duration::from_millis(11)).await;
+            }
+            let tokens_in = req
+                .messages
+                .iter()
+                .map(|m| i64::from(crate::prompt::estimate_tokens(&m.content)))
+                .sum::<i64>();
+            return Ok(LlmOutput {
+                cost_micros: cost_micros(&self.cfg, tokens_in, 8),
+                text: String::new(),
+                tokens_in,
+                tokens_out: 8,
+                model: req.model,
+                provider: "mock".into(),
+                cached: false,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                tool_calls: vec![ToolCall::function("call_mock_1", name, arguments)],
+                finish_reason: "tool_calls".into(),
+            });
+        }
+
         let text = mock_text(&req);
         // stream in small chunks so the client sees real incremental output
         let mut rest = text.as_str();
@@ -505,7 +768,7 @@ impl Llm for MockLlm {
                 .map(|(i, _)| i)
                 .unwrap_or(rest.len());
             let (chunk, tail) = rest.split_at(take);
-            delta(chunk);
+            delta(LlmDelta::Text(chunk.to_string()));
             rest = tail;
             tokio::time::sleep(Duration::from_millis(11)).await;
         }
@@ -546,6 +809,8 @@ impl Llm for MockLlm {
             cached: false,
             cache_read_tokens: cache_read,
             cache_write_tokens: 0,
+            tool_calls: Vec::new(),
+            finish_reason: "stop".into(),
         })
     }
 
@@ -570,6 +835,7 @@ mod tests {
             json_mode: false,
             task: "chat".into(),
             attachments,
+            ..Default::default()
         }
     }
 
@@ -578,6 +844,54 @@ mod tests {
         a.bytes = Some(bytes.len() as i64);
         a.data = Some(bytes.to_vec());
         a
+    }
+
+    /// The two-turn tool shape the OpenAI shim depends on: asked with tools, the model
+    /// proposes one; once a `role: "tool"` result is in the history, it answers in text.
+    #[tokio::test]
+    async fn a_tool_request_is_proposed_then_answered_after_the_result() {
+        let cfg = crate::config::test_config();
+        let llm = MockLlm::new(cfg);
+        let mut req = request(vec![Msg::user("find the receipt total")], Vec::new());
+        req.tools = vec![json!({
+            "type": "function",
+            "function": { "name": "lookup_receipt", "parameters": { "type": "object" } }
+        })];
+
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink_seen = seen.clone();
+        let sink: DeltaSink = std::sync::Arc::new(move |d| {
+            if let LlmDelta::ToolCall { arguments, .. } = d {
+                sink_seen.lock().expect("lock").push(arguments);
+            }
+        });
+        let out = llm.complete(req.clone(), sink).await.expect("complete");
+        let fragments = seen.lock().expect("lock").clone();
+
+        assert_eq!(out.finish_reason, "tool_calls");
+        assert_eq!(out.tool_calls.len(), 1);
+        assert_eq!(out.tool_calls[0].function.name, "lookup_receipt");
+        assert!(out.text.is_empty());
+        // the arguments arrived in pieces and accumulate to the final value
+        assert!(fragments.len() > 1, "arguments should stream in fragments");
+        assert_eq!(fragments.concat(), out.tool_calls[0].function.arguments);
+
+        // second turn: the caller sends the result back
+        req.messages = vec![
+            Msg::user("find the receipt total"),
+            Msg {
+                role: "tool".into(),
+                content: "42.00".into(),
+                parts: Vec::new(),
+            },
+        ];
+        let out = llm
+            .complete(req, std::sync::Arc::new(|_| {}))
+            .await
+            .expect("complete");
+        assert_eq!(out.finish_reason, "stop");
+        assert!(out.tool_calls.is_empty());
+        assert!(!out.text.is_empty());
     }
 
     /// The regression that would flush every cached answer and silently re-price every
