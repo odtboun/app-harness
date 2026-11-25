@@ -61,3 +61,8 @@ node e2e/workbench.mjs
 echo "▸ stage-0 additions (schedules, replay, cache, webhooks, config version)"
 node e2e/stage0.mjs
 node e2e/context.mjs
+
+# The OpenAI shim is only "compatible" if real clients work: install them, then run them.
+echo "▸ openai-compatible surface (openai JS + Vercel AI SDK + openai Python)"
+npm --prefix e2e/clients install --silent --no-audit --no-fund
+node e2e/openai-compat.mjs
