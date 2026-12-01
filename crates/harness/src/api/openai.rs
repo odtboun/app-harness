@@ -355,11 +355,13 @@ pub async fn chat_completions(
     let created = now_secs();
 
     if stream {
-        return stream_response(state, tenant, run_id, id, created, model, include_usage).await;
+        let response =
+            stream_response(state, tenant, run_id, id, created, model, include_usage).await;
+        return with_run_id(response, run_id);
     }
 
     // Non-streaming: wait for the terminal event, then answer with one object.
-    match await_run(&state, &tenant, run_id).await {
+    let response = match await_run(&state, &tenant, run_id).await {
         Ok(output) => {
             let finish = output
                 .get("finish_reason")
@@ -400,7 +402,8 @@ pub async fn chat_completions(
             None,
             "run_failed",
         ),
-    }
+    };
+    with_run_id(response, run_id)
 }
 
 fn usage_of(output: &Value) -> Value {
@@ -536,6 +539,19 @@ async fn await_run(state: &AppState, tenant: &Tenant, run_id: Uuid) -> Result<Va
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Tie the response to the run that produced it.
+///
+/// A header, not a body field: OpenAI clients ignore unknown top-level keys, but the run id
+/// is *our* concept and a header is the one place a streaming and a non-streaming call can
+/// both carry it before the body starts. It is what makes "this answer cost $X" checkable
+/// from the client side — and it is how the invoice regression test finds its two runs.
+fn with_run_id(mut response: Response, run_id: Uuid) -> Response {
+    if let Ok(value) = axum::http::HeaderValue::from_str(&run_id.to_string()) {
+        response.headers_mut().insert("x-leftspin-run-id", value);
+    }
+    response
 }
 
 fn chunk(id: &str, created: i64, model: &str, delta: Value, finish: Option<&str>) -> Event {
