@@ -121,9 +121,29 @@ pub async fn emit_event(
     event_type: &str,
     data: Value,
 ) -> Result<i32, crate::AppError> {
+    let mut tx = begin(pool, tenant).await?;
+    let seq = emit_event_in(&mut tx, tenant, run_id, event_type, data).await?;
+    tx.commit().await?;
+    Ok(seq)
+}
+
+/// Append one event inside a transaction the caller already holds.
+///
+/// This exists for the terminal events. A run whose `status` says `completed` while its
+/// `run.completed` event is still uncommitted is a run that two different consumers can disagree
+/// about: the SSE tail reads `(events, is_terminal(status))` in one snapshot and can see a
+/// finished run with nothing left to deliver, so the stream closes without the finish reason or
+/// the usage chunk. Writing the status and the event in one commit removes the window instead of
+/// teaching every reader to work around it.
+pub async fn emit_event_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &Tenant,
+    run_id: Uuid,
+    event_type: &str,
+    data: Value,
+) -> Result<i32, crate::AppError> {
     // The journal is append-only by trigger: a secret written here is permanent.
     let data = crate::redact::value(&data);
-    let mut tx = begin(pool, tenant).await?;
     let seq: i32 = sqlx::query_scalar(
         "insert into run_events (run_id, app_id, user_id, seq, type, data)
          values ($1, $2, $3,
@@ -136,13 +156,12 @@ pub async fn emit_event(
     .bind(tenant.user_id)
     .bind(event_type)
     .bind(data)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     sqlx::query("select pg_notify('run_events', $1)")
         .bind(run_id.to_string())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    tx.commit().await?;
     Ok(seq)
 }
 
