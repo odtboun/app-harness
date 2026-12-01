@@ -1,11 +1,10 @@
 # Deploying the App Harness
 
-Three targets, one artifact. The image in `deploy/allinone/` contains Postgres, the API, the worker
+Two targets, one artifact. The image in `deploy/allinone/` contains Postgres, the API, the worker
 and the scheduler, so a single container is a complete backend with no external dependencies.
 
 | Target | Cost | Use for |
 |---|---|---|
-| `maritime create --public` | **$1–2/mo** | a solo dev's own backend, a demo URL, a trial tier |
 | any VPS + `deploy/vps/` | $4–6/mo | paying customers, a box you control |
 | laptop (`docker run`) | 0 | development |
 
@@ -32,55 +31,11 @@ HARNESS_API=https://api.example.com ADMIN_KEY=adm_… make smoke
 
 `--dry-run` prints the exact `ssh`/`rsync` commands. The ssh hop is the one step that cannot be
 exercised without a host; everything after it (compose, Caddy, TLS, the container) is the same
-stack as §3.
-
-## 1. maritime.sh (fastest, $1/mo)
-
-A maritime "agent box" is a persistent Linux box that sleeps when idle and wakes on the next request.
-It builds any repo with a `Dockerfile` and gives it a public HTTPS URL with no login.
-
-```bash
-npm i -g maritime-cli && maritime login
-
-maritime create my-app \
-  --repo https://github.com/<you>/<repo> \
-  --dockerfile deploy/allinone/Dockerfile \
-  --public --port 8080 --memory 4096
-```
-
-`--memory 4096` ($2/mo) rather than 2048: Postgres plus the API plus one worker is comfortable there,
-and it is still cheaper than any VPS.
-
-Then, once you know the URL it printed:
-
-```bash
-maritime env set my-app \
-  PUBLIC_BASE_URL=https://<name>-8080.on.boat.dev \
-  LLM_PROVIDER=openrouter OPENROUTER_API_KEY=sk-or-... \
-  MEDIA_PROVIDER=fal FAL_KEY=... \
-  # per-capability model ids (empty = that capability is unavailable, not silently mocked)
-  FAL_VIDEO_UNDERSTANDING_MODEL=fal-ai/video-understanding FAL_VIDEO_MODEL=fal-ai/kling-video/... \
-  --reload
-```
-
-`PUBLIC_BASE_URL` must be the public URL: it is what `stream_url` and signed artifact URLs are
-minted from. Without it the container starts in dev mode (secrets unguarded, localhost URLs).
-
-Set `LEFTSPIN_SEED_DEMO=1` to get the two demo apps and their keys in the logs on first boot.
-
-**Two things to know before you rely on it:**
-
-- **The box sleeps.** An idle box wakes on the next request in ~1s; the first request after a nap is
-  slower, not failed. A background run that was mid-flight keeps its lease and resumes when the box
-  wakes. Fine for a test backend, wrong for someone's production traffic at 3am.
-- **SSE through their proxy is unverified.** Their docs describe waking on a public web URL but not
-  streaming semantics. If token streaming is buffered, the run still completes and the client can
-  recover: `GET /v1/runs/{id}/events?after=<last_seq>` replays from the journal. Verify with the
-  check in §4 before you demo streaming.
+stack as §2.
 
 ---
 
-## 2. A plain VPS (what a paying customer should get)
+## 1. A plain VPS (what a paying customer should get)
 
 ```bash
 scp -r deploy/vps root@your-host:/opt/leftspin
@@ -91,6 +46,10 @@ ssh root@your-host 'cd /opt/leftspin && ./bootstrap.sh api.example.com'
 + Caddy (automatic TLS on your domain), runs migrations, and prints the admin key.
 
 Point an A record at the host before running: Caddy needs the domain to resolve.
+
+Sandboxes such as maritime are the right home for per-user compute at v1.5, not for the service —
+a sleeping box does not fire the timers the worker exists to fire, so runs only resume when someone
+touches the URL. A box that keeps the worker awake is the whole point of this section.
 
 ### The single-box runbook (the shape to run for a few partners)
 
@@ -117,7 +76,7 @@ that survives contact with a first incident:
 
 ---
 
-## 3. Your laptop
+## 2. Your laptop
 
 ```bash
 docker build -f deploy/allinone/Dockerfile -t app-harness:allinone .
@@ -130,7 +89,7 @@ serves, so an app built against it does not change when you point it at producti
 
 ---
 
-## 4. After it is up: connect an app
+## 3. After it is up: connect an app
 
 ```bash
 export LEFTSPIN_API=https://<your-url>
