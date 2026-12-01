@@ -10,6 +10,8 @@
  *
  *   ADMIN_KEY=… node e2e/ui.mjs
  */
+import "./env.mjs";
+import { report } from "./report.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +25,7 @@ const nova = apps.find((a) => a.slug === "nova-chat");
 const results = [];
 let failures = 0;
 function check(name, ok, detail = "") {
-  results.push({ name, ok });
+  results.push({ name, ok, detail });
   if (!ok) failures++;
   console.log(`${ok ? "\x1b[32m✓\x1b[0m" : "\x1b[31m✗\x1b[0m"} ${name}${detail ? `  \x1b[2m${detail}\x1b[0m` : ""}`);
 }
@@ -103,7 +105,4 @@ if (run) {
   );
 }
 
-console.log(
-  `\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — admin ui: ${results.length - failures}/${results.length} checks`
-);
-process.exit(failures === 0 ? 0 : 1);
+report("admin-ui", results, failures);

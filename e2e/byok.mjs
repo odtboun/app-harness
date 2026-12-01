@@ -7,6 +7,8 @@
  *
  *   ADMIN_KEY=… node e2e/byok.mjs
  */
+import "./env.mjs";
+import { report } from "./report.mjs";
 const API = process.env.AGENTOS_API ?? "http://localhost:8080";
 const ADMIN_KEY = process.env.ADMIN_KEY ?? "";
 const SLUG = `byok-e2e-${Date.now().toString(36).slice(-5)}`;
@@ -14,7 +16,7 @@ const SLUG = `byok-e2e-${Date.now().toString(36).slice(-5)}`;
 const results = [];
 let failures = 0;
 function check(name, ok, detail = "") {
-  results.push({ name, ok });
+  results.push({ name, ok, detail });
   if (!ok) failures++;
   console.log(`${ok ? "\x1b[32m✓\x1b[0m" : "\x1b[31m✗\x1b[0m"} ${name}${detail ? `  \x1b[2m${detail}\x1b[0m` : ""}`);
 }
@@ -128,7 +130,4 @@ check("deleting a secret removes it from the list", gone.json?.secrets?.length =
 const removed = await call("DELETE", `/v1/admin/apps/${appId}?confirm=${SLUG}`, { admin: ADMIN_KEY });
 check("the throwaway app is deleted", removed.status === 200, `status=${removed.status}`);
 
-console.log(
-  `\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — byok + caps: ${results.length - failures}/${results.length} checks`
-);
-process.exit(failures === 0 ? 0 : 1);
+report("byok", results, failures);

@@ -8,6 +8,8 @@
  *
  *   node e2e/acceptance.mjs
  */
+import "./env.mjs";
+import { report } from "./report.mjs";
 import { spawn, execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -518,8 +520,7 @@ async function main() {
   startWorker();
   fs.writeFileSync(path.join(ROOT, ".data", "pids", "worker.pid"), String(worker.pid));
 
-  console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — ${results.length - failures}/${results.length} checks\n`);
-  process.exit(failures === 0 ? 0 : 1);
+  report("acceptance", results, failures);
 }
 
 async function collect(iterable) {

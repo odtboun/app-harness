@@ -14,6 +14,8 @@
  *
  *   node e2e/openai-compat.mjs
  */
+import "./env.mjs";
+import { report } from "./report.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,11 +30,18 @@ const SK = process.env.OPENAI_API_KEY ?? app.secret_key;
 const results = [];
 let failures = 0;
 function check(name, ok, detail = "") {
-  results.push({ name, ok });
+  results.push({ name, ok, detail });
   if (!ok) failures++;
   console.log(`${ok ? "\x1b[32m✓\x1b[0m" : "\x1b[31m✗\x1b[0m"} ${name}${detail ? `  \x1b[2m${detail}\x1b[0m` : ""}`);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Equality with both values named, so a red line says what it wanted and what it got instead of
+// making the reader reconstruct it. A money-path check that fails as "cost=0µ$" is a puzzle; as
+// "got=0 expected>0, run cost=0 cached=true" it is a diagnosis.
+function checkEq(name, actual, expected, label = "value") {
+  check(name, actual === expected, `got ${label}=${actual} · expected ${label}=${expected}`);
+}
 
 async function call(method, url, { body, key, token, secret } = {}) {
   const headers = { "content-type": "application/json" };
@@ -215,15 +224,20 @@ for (let i = 0; i < 40 && !(invB?.cost_micros > 0); i++) {
 const runA = await runById(invA.headers.get("x-leftspin-run-id"));
 const perRun = (runA?.cost_micros ?? 0) + (invB?.cost_micros ?? 0);
 const invoiced = invUsage.json?.user?.cost_micros ?? -1;
+const invOk =
+  invA.status === 200 &&
+  invStream.ok &&
+  invStreamBody.includes("[DONE]") &&
+  runA?.cost_micros > 0 &&
+  invB?.cost_micros > 0 &&
+  invoiced === perRun;
 check(
   "a streamed run invoices once, and /v1/usage equals the sum of both runs' cost",
-  invA.status === 200 &&
-    invStream.ok &&
-    invStreamBody.includes("[DONE]") &&
-    runA?.cost_micros > 0 &&
-    invB?.cost_micros > 0 &&
-    invoiced === perRun,
-  `runs=${runA?.cost_micros}µ$+${invB?.cost_micros}µ$=${perRun} usage=${invoiced}µ$`
+  invOk,
+  [
+    `got usage=${invoiced}µ$ · expected ${perRun}µ$ (= ${runA?.cost_micros ?? "?"} + ${invB?.cost_micros ?? "?"})`,
+    `status=${invA.status}/${invStream.status} done=${invStreamBody.includes("[DONE]")}`,
+  ].join(" · ")
 );
 
 // Unattributed traffic is explainable: a `__key__` user exists and the run says so.
@@ -279,7 +293,4 @@ check(
 );
 
 await sleep(50);
-console.log(
-  `\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — openai compat: ${results.length - failures}/${results.length} checks`
-);
-process.exit(failures === 0 ? 0 : 1);
+report("openai-compat", results, failures);
