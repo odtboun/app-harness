@@ -56,26 +56,8 @@ trap cleanup EXIT
 echo "▸ dispatcher fairness (per-app cap + ordering)"
 cargo test --test claim_fairness -- --test-threads=1
 
-echo "▸ acceptance suite (runtime)"
-node e2e/acceptance.mjs
-
-echo "▸ workbench suite (control plane)"
-node e2e/workbench.mjs
-
-echo "▸ stage-0 additions (schedules, replay, cache, webhooks, config version)"
-node e2e/stage0.mjs
-node e2e/context.mjs
-
-# The OpenAI shim is only "compatible" if real clients work: install them, then run them.
-echo "▸ openai-compatible surface (openai JS + Vercel AI SDK + openai Python)"
-npm --prefix e2e/clients install --silent --no-audit --no-fund
-node e2e/openai-compat.mjs
-
-# Partner minting is idempotent and its bundle is true (admin key from the suite env)
-node e2e/partner.mjs
-
-# The operator UI: auth, the three pages, and what they must contain
-node e2e/ui.mjs
-
-# Tenant keys at rest, per-app caps and per-app rate (item 5)
-node e2e/byok.mjs
+# Every suite through the same runner `make e2e` uses: it continues past a failure and prints one
+# aggregate, so a red shim cannot disguise partner/ui/byok never having run. The build and unit
+# steps are skipped here because the other CI jobs already ran them.
+echo "▸ suites (acceptance, workbench, stage-0, context, openai-compat, partner, ui, byok)"
+node scripts/run-suites.mjs --skip=build,unit

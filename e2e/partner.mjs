@@ -8,6 +8,8 @@
  *
  *   ADMIN_KEY=… node e2e/partner.mjs
  */
+import "./env.mjs";
+import { report } from "./report.mjs";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,7 +23,7 @@ const SLUG = `partner-e2e-${Date.now().toString(36).slice(-5)}`;
 const results = [];
 let failures = 0;
 function check(name, ok, detail = "") {
-  results.push({ name, ok });
+  results.push({ name, ok, detail });
   if (!ok) failures++;
   console.log(`${ok ? "\x1b[32m✓\x1b[0m" : "\x1b[31m✗\x1b[0m"} ${name}${detail ? `  \x1b[2m${detail}\x1b[0m` : ""}`);
 }
@@ -91,7 +93,4 @@ check(
   `wrong=${wrong.status} right=${right.status}`
 );
 
-console.log(
-  `\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — partner: ${results.length - failures}/${results.length} checks`
-);
-process.exit(failures === 0 ? 0 : 1);
+report("partner", results, failures);

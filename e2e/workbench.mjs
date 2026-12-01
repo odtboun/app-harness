@@ -5,6 +5,8 @@
  *
  *   node e2e/workbench.mjs
  */
+import "./env.mjs";
+import { report } from "./report.mjs";
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,7 +19,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const BIN = path.join(ROOT, "target/debug/harness");
 
 let failures = 0;
+const results = [];
 const check = (name, ok, detail = "") => {
+  results.push({ name, ok, detail });
   if (!ok) failures++;
   console.log(`${ok ? "\x1b[32m✓\x1b[0m" : "\x1b[31m✗\x1b[0m"} ${name}${detail ? `  \x1b[2m${detail}\x1b[0m` : ""}`);
 };
@@ -139,5 +143,4 @@ check("CLI lists apps through the control API", cliList.includes(appId), "harnes
 const cliOverview = execSync(`${BIN} apps overview --app ${appId} --secret-key ${newSecret}`, { encoding: "utf8" });
 check("CLI reads an app overview", cliOverview.includes("recent_runs"), "harness apps overview");
 
-console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — workbench\n`);
-process.exit(failures === 0 ? 0 : 1);
+report("workbench", results, failures);

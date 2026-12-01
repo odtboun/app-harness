@@ -48,19 +48,11 @@ seed:
 conformance:
 	@node e2e/conformance.mjs
 
+# Every suite, one aggregate. The runner loads .env itself (so this works from a clean shell,
+# which the plain node lines did not — partner.mjs needs ADMIN_KEY), refuses to start without a
+# service on :8080, and keeps going after a failure instead of hiding every later suite behind it.
 e2e:
-	@npm --prefix packages/client-ts run build
-	@cargo test --lib
-	@cargo test --test claim_fairness -- --test-threads=1
-	@node e2e/acceptance.mjs
-	@node e2e/workbench.mjs
-	@node e2e/stage0.mjs
-	@node e2e/context.mjs
-	@npm --prefix e2e/clients install --silent --no-audit --no-fund
-	@node e2e/openai-compat.mjs
-	@node e2e/partner.mjs
-	@node e2e/ui.mjs
-	@node e2e/byok.mjs
+	@node scripts/run-suites.mjs
 
 # ── checks that CI runs, so they can run before a push ───────────────────────
 lint:

@@ -13,6 +13,8 @@
  *
  *   node e2e/stage0.mjs
  */
+import "./env.mjs";
+import { report } from "./report.mjs";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -31,7 +33,7 @@ const nova = apps.find((a) => a.slug === "nova-chat");
 const results = [];
 let failures = 0;
 function check(name, ok, detail = "") {
-  results.push({ name, ok });
+  results.push({ name, ok, detail });
   if (!ok) failures++;
   console.log(`${ok ? "\x1b[32m✓\x1b[0m" : "\x1b[31m✗\x1b[0m"} ${name}${detail ? `  \x1b[2m${detail}\x1b[0m` : ""}`);
 }
@@ -1222,6 +1224,5 @@ check(
 // second run of this suite (or the next suite) does not start throttled.
 await sleep(2500);
 
-console.log(`\n${failures === 0 ? "\x1b[32mPASS\x1b[0m" : "\x1b[31mFAIL\x1b[0m"} — stage-0 additions: ${results.length - failures}/${results.length} checks`);
-process.exit(failures === 0 ? 0 : 1);
+report("stage-0", results, failures);
 
