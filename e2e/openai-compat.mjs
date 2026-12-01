@@ -96,9 +96,18 @@ if (!haveClients) {
 }
 
 // ── 2. the contract ─────────────────────────────────────────────────────────
+// A fresh user and a unique message per run, on purpose. The service has an exact response
+// cache: a repeated prompt is served from it, correctly, at zero cost. A check that reuses one
+// string therefore measures the cache, not the invoice — which is precisely how "cost=0µ$"
+// looked when it was reported: every run `cached: true`, every invoice 0, metering fine.
+const attribUser = `compat-${Date.now()}`;
 const plain = await call("POST", "/v1/chat/completions", {
   key: SK,
-  body: { model: "mock", messages: [{ role: "user", content: "hello shim" }], user: "compat-user-1" },
+  body: {
+    model: "mock",
+    messages: [{ role: "user", content: `hello shim ${Date.now()}` }],
+    user: attribUser,
+  },
 });
 check(
   "a non-streaming call returns an OpenAI completion object",
@@ -143,13 +152,78 @@ check(
 
 // usage_records: the user we named in `user` was created and billed.
 const session = await call("POST", "/v1/session", {
-  body: { app_key: app.app_key, external_user_id: "compat-user-1" },
+  body: { app_key: app.app_key, external_user_id: attribUser },
 });
 const usage = await call("GET", "/v1/usage?window=month", { token: session.json?.token });
 check(
   "spend lands in usage_records for the user named in `user`",
   usage.status === 200 && (usage.json?.user?.cost_micros ?? 0) > 0,
   `cost=${usage.json?.user?.cost_micros}µ$`
+);
+
+// The response names its run, so the number above can be traced to a run instead of believed.
+const plainRunId = plain.headers.get("x-leftspin-run-id");
+const runById = async (id) =>
+  (await call("GET", `/v1/admin/apps/${app.id}/runs?limit=50`, { secret: SK })).json?.runs?.find(
+    (r) => r.id === id
+  );
+const plainRun = await runById(plainRunId);
+check(
+  "the response carries the id of the run that produced it",
+  Boolean(plainRun) && plainRun.cost_micros > 0 && plainRun.user_source === "request",
+  `run=${plainRunId?.slice(0, 8)} cost=${plainRun?.cost_micros}µ$ source=${plainRun?.user_source}`
+);
+
+// ── 2b. the invoice regression ──────────────────────────────────────────────
+// One streamed and one non-streamed call, same user, distinct prompts so both are cache misses.
+// /v1/usage for that user must equal the sum of the two runs' own cost_micros: an invoice that
+// never happens on one path leaves the sum short, and one that happens twice on the other
+// leaves it long. A single-path check cannot see either.
+const invUser = `invoice-${Date.now()}`;
+const invA = await call("POST", "/v1/chat/completions", {
+  key: SK,
+  body: {
+    model: "mock",
+    messages: [{ role: "user", content: `invoice nonstream ${Date.now()}` }],
+    user: invUser,
+  },
+});
+const invStream = await fetch(`${API}/v1/chat/completions`, {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${SK}` },
+  body: JSON.stringify({
+    model: "mock",
+    stream: true,
+    stream_options: { include_usage: true },
+    messages: [{ role: "user", content: `invoice stream ${Date.now()}` }],
+    user: invUser,
+  }),
+});
+const invStreamBody = await invStream.text();
+const invBId = invStream.headers.get("x-leftspin-run-id");
+const invSession = await call("POST", "/v1/session", {
+  body: { app_key: app.app_key, external_user_id: invUser },
+});
+const invUsage = await call("GET", "/v1/usage?window=month", { token: invSession.json?.token });
+
+// The streamed run is finished by a worker, so poll for it rather than racing the poll loop.
+let invB = await runById(invBId);
+for (let i = 0; i < 40 && !(invB?.cost_micros > 0); i++) {
+  await sleep(250);
+  invB = await runById(invBId);
+}
+const runA = await runById(invA.headers.get("x-leftspin-run-id"));
+const perRun = (runA?.cost_micros ?? 0) + (invB?.cost_micros ?? 0);
+const invoiced = invUsage.json?.user?.cost_micros ?? -1;
+check(
+  "a streamed run invoices once, and /v1/usage equals the sum of both runs' cost",
+  invA.status === 200 &&
+    invStream.ok &&
+    invStreamBody.includes("[DONE]") &&
+    runA?.cost_micros > 0 &&
+    invB?.cost_micros > 0 &&
+    invoiced === perRun,
+  `runs=${runA?.cost_micros}µ$+${invB?.cost_micros}µ$=${perRun} usage=${invoiced}µ$`
 );
 
 // Unattributed traffic is explainable: a `__key__` user exists and the run says so.

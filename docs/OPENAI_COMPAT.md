@@ -32,6 +32,18 @@ endpoint (`GET /v1/admin/apps/{id}/runs`). Nothing takes a shortcut past the eng
 That is why the shim can tell you what a call cost and why a replay costs nothing: it is
 the same machine the SDK drives.
 
+Every response carries **`x-leftspin-run-id`** — a header, so a streamed and a non-streamed
+call both have it before the body starts. It is how you go from "this answer cost 102 µ$" to
+the run that produced it, and how a test can compare one user's usage against the runs behind it.
+
+### Why a repeat can cost nothing
+
+The service has an exact response cache. Send the same messages to the same model again and
+the answer is served from it: no provider call, no tokens, `cost_micros: 0` on the run, and
+`GET /v1/usage` stays where it was. That is correct — you are not billed for work that was not
+done — but it is worth knowing before you diagnose a metering bug that is not there. If you
+need every call to be a real one, give the app a `config.cache` with `enabled: false`.
+
 ## Supported subset
 
 | Field | Behaviour |
