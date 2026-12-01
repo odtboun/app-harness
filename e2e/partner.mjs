@@ -16,7 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const API = process.env.AGENTOS_API ?? "http://localhost:8080";
+const API = process.env.HARNESS_API ?? "http://localhost:8080";
 const ADMIN_KEY = process.env.ADMIN_KEY ?? "";
 const SLUG = `partner-e2e-${Date.now().toString(36).slice(-5)}`;
 
