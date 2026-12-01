@@ -1207,16 +1207,26 @@ check(
   oversizedStatus ? `status=${oversizedStatus}` : "rejected"
 );
 
-// The limiter is a token bucket per caller (default 100 rps, burst 200). A flood must
-// be throttled with a machine-readable code and a Retry-After, not silently dropped.
-const flood = await Promise.all(
-  Array.from({ length: 300 }, () => fetch(`${API}/v1/does-not-exist`))
-);
-const limited = flood.filter((r) => r.status === 429);
+// The limiter is a token bucket per caller (default 100 rps, burst 200). A flood must be
+// throttled with a machine-readable code and a Retry-After, not silently dropped.
+//
+// One fixed burst of 300 is not a test of that: the bucket refills at 100/s, so on a slow runner
+// the requests spread over a second or two and the refill covers them — 0 throttled, on a limiter
+// that is working. Send waves and stop at the first refusal instead: each wave is concurrent, so
+// its instantaneous rate is far above the refill, and the wave count (not the machine's speed)
+// is what decides the outcome.
+let limited = [];
+for (let wave = 0; wave < 8 && limited.length === 0; wave++) {
+  const batch = await Promise.all(
+    Array.from({ length: 200 }, () => fetch(`${API}/v1/does-not-exist`))
+  );
+  limited = batch.filter((r) => r.status === 429);
+  if (limited.length === 0) await sleep(50);
+}
 const retryAfter = limited[0]?.headers.get("retry-after") ?? null;
 const limitedBody = limited[0] ? await limited[0].json().catch(() => null) : null;
 check(
-  "a 300-request burst is throttled with 429 + rate_limited + Retry-After",
+  "a sustained burst is throttled with 429 + rate_limited + Retry-After",
   limited.length > 0 && limitedBody?.error?.code === "rate_limited" && retryAfter !== null,
   `429s=${limited.length} code=${limitedBody?.error?.code ?? "none"} retry-after=${retryAfter ?? "none"}`
 );
