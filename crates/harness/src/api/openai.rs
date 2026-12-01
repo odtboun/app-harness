@@ -593,6 +593,13 @@ async fn stream_response(
         )));
 
         let mut cursor = 0;
+        let mut sent_finish = false;
+        let tail = StreamTail {
+            id: &id,
+            created,
+            model: &model,
+            include_usage,
+        };
         loop {
             let (rows, terminal) =
                 match crate::api::runs::poll_events(&state.pool, &tenant, run_id, cursor).await {
@@ -650,32 +657,16 @@ async fn stream_response(
                         }
                     }
                     "run.completed" => {
-                        // The run's output is the authority on how the model stopped:
-                        // `run.completed` carries status, not `finish_reason`, and a
-                        // client that sees "stop" after a tool call takes the wrong
-                        // branch. One read here also serves the usage chunk below.
-                        let output = await_run(&state, &tenant, run_id).await.ok();
-                        let finish = output
-                            .as_ref()
-                            .and_then(|o| o.get("finish_reason"))
-                            .and_then(|v| v.as_str())
-                            .or_else(|| data.get("finish_reason").and_then(|v| v.as_str()))
-                            .unwrap_or("stop")
-                            .to_string();
-                        let _ = tx.send(Ok(chunk(&id, created, &model, json!({}), Some(&finish))));
-                        if include_usage {
-                            if let Some(output) = &output {
-                                let usage_chunk = json!({
-                                    "id": id,
-                                    "object": "chat.completion.chunk",
-                                    "created": created,
-                                    "model": model,
-                                    "choices": [],
-                                    "usage": usage_of(output),
-                                });
-                                let _ = tx.send(Ok(Event::default().data(usage_chunk.to_string())));
-                            }
-                        }
+                        emit_terminal(
+                            &tx,
+                            &state,
+                            &tenant,
+                            run_id,
+                            &tail,
+                            data.get("finish_reason").and_then(|v| v.as_str()),
+                        )
+                        .await;
+                        sent_finish = true;
                         finished = true;
                     }
                     "run.failed" => {
@@ -691,6 +682,15 @@ async fn stream_response(
                     _ => {}
                 }
             }
+            if terminal && !sent_finish {
+                // The status says the run is over, but no terminal event arrived in this batch:
+                // the poll landed inside the window between the two, or the cursor is more than
+                // a page behind. Closing here without a finish chunk hands the client a stream
+                // that ends mid-sentence — valid SSE, no `finish_reason`, no usage. The run row
+                // is the authority, so read it and say what happened.
+                emit_terminal(&tx, &state, &tenant, run_id, &tail, None).await;
+                sent_finish = true;
+            }
             if finished || terminal {
                 let _ = tx.send(Ok(Event::default().data("[DONE]")));
                 break;
@@ -705,6 +705,67 @@ async fn stream_response(
     Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response()
+}
+
+/// Close a stream the way OpenAI does: a chunk with the finish reason, then the usage chunk when
+/// the caller asked for it, then `[DONE]`.
+///
+/// The run's output is the authority on how the model stopped — `run.completed` carries status,
+/// not `finish_reason`, and a client that sees "stop" after a tool call takes the wrong branch.
+/// One read serves both the reason and the usage, and it is retried briefly because the row may
+/// still be settling in the instant the terminal event is delivered.
+struct StreamTail<'a> {
+    id: &'a str,
+    created: i64,
+    model: &'a str,
+    include_usage: bool,
+}
+
+async fn emit_terminal(
+    tx: &tokio::sync::mpsc::UnboundedSender<Result<Event, Infallible>>,
+    state: &AppState,
+    tenant: &Tenant,
+    run_id: Uuid,
+    tail: &StreamTail<'_>,
+    fallback_finish: Option<&str>,
+) {
+    let (id, created, model) = (tail.id, tail.created, tail.model);
+    let include_usage = tail.include_usage;
+    let mut output = None;
+    for attempt in 0..40u64 {
+        match await_run(state, tenant, run_id).await {
+            Ok(o) => {
+                output = Some(o);
+                break;
+            }
+            Err(_) if attempt < 39 => tokio::time::sleep(Duration::from_millis(25)).await,
+            Err(_) => break,
+        }
+    }
+    let finish = output
+        .as_ref()
+        .and_then(|o| o.get("finish_reason"))
+        .and_then(|v| v.as_str())
+        .or(fallback_finish)
+        .unwrap_or("stop")
+        .to_string();
+    let _ = tx.send(Ok(chunk(id, created, model, json!({}), Some(&finish))));
+    if !include_usage {
+        return;
+    }
+    // No output means the run could not be read; sending a zeroed usage would be a lie about
+    // somebody's bill, so the chunk is omitted and the client's own null check catches it.
+    if let Some(output) = &output {
+        let usage_chunk = json!({
+            "id": id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [],
+            "usage": usage_of(output),
+        });
+        let _ = tx.send(Ok(Event::default().data(usage_chunk.to_string())));
+    }
 }
 
 /// `GET /v1/models`, extended in place: OpenAI's `{object, data}` alongside the original

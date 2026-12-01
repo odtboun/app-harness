@@ -149,14 +149,18 @@ async fn execute(
             .bind(cache_write)
             .execute(&mut *tx)
             .await?;
-            tx.commit().await?;
 
             if updated.rows_affected() == 0 {
                 tracing::warn!(run = %run_id, "lease lost before commit; result discarded");
                 return Ok(());
             }
 
-            ctx.emit(
+            // Same commit as the status update: a reader that sees `completed` must also see the
+            // event, or an SSE tail can close a finished run without ever delivering its end.
+            db::emit_event_in(
+                &mut tx,
+                &tenant,
+                run_id,
                 "run.completed",
                 json!({
                     "workflow": run.workflow,
@@ -165,7 +169,8 @@ async fn execute(
                     "cost_micros": cost,
                 }),
             )
-            .await;
+            .await?;
+            tx.commit().await?;
 
             meter(state, &tenant, run_id).await?;
             signals::on_run_completed(state, &tenant, run_id, &run.workflow, &output).await;
@@ -214,12 +219,16 @@ async fn execute(
                 .bind(epoch)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
-                ctx.emit(
+                // Status and terminal event commit together — see the completed path.
+                db::emit_event_in(
+                    &mut tx,
+                    &tenant,
+                    run_id,
                     "run.failed",
                     json!({ "error": err.to_string(), "attempts": attempts }),
                 )
-                .await;
+                .await?;
+                tx.commit().await?;
                 signals::notify_user(
                     &state.cfg,
                     &state.pool,
