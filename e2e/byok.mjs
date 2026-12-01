@@ -9,7 +9,7 @@
  */
 import "./env.mjs";
 import { report } from "./report.mjs";
-const API = process.env.AGENTOS_API ?? "http://localhost:8080";
+const API = process.env.HARNESS_API ?? "http://localhost:8080";
 const ADMIN_KEY = process.env.ADMIN_KEY ?? "";
 const SLUG = `byok-e2e-${Date.now().toString(36).slice(-5)}`;
 
