@@ -1,5 +1,9 @@
 # Leftspin App Harness
 
+<p align="center">
+  <img src="docs/assets/cover.png" alt="Leftspin App Harness — the backend behind mobile AI features" width="100%" />
+</p>
+
 **The self-hostable service behind mobile apps with AI features and agents.** One SDK instead of a
 hand-built gateway: provider keys stay server-side, multi-step jobs survive the app closing *and* the
 backend dying, every user's memory and actions are isolated and audited, and the App Harness emits the
