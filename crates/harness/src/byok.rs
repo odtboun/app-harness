@@ -86,6 +86,43 @@ pub async fn put(
     Ok(sealed.key_version)
 }
 
+/// One app-level provider key (`llm_api_key`, `fal_api_key`, …), for one request only.
+///
+/// `Ok(None)` means either the deployment has no master key (BYOK disabled, secrets
+/// cannot be stored) or this app has not stored a key yet — never another tenant's key.
+pub async fn api_key(
+    pool: &PgPool,
+    cfg: &crate::config::Config,
+    tenant: &Tenant,
+    name: &str,
+) -> Result<Option<crate::providers::llm::SecretString>, crate::AppError> {
+    if cfg.master_key.trim().is_empty() {
+        return Ok(None);
+    }
+    let raw = get(pool, cfg, tenant, name)
+        .await
+        .map_err(|e| crate::AppError::Other(anyhow::anyhow!("app_secrets: {e}")))?;
+    Ok(raw.map(crate::providers::llm::SecretString))
+}
+
+/// The app's own text-provider key (`llm_api_key`).
+pub async fn llm_api_key(
+    pool: &PgPool,
+    cfg: &crate::config::Config,
+    tenant: &Tenant,
+) -> Result<Option<crate::providers::llm::SecretString>, crate::AppError> {
+    api_key(pool, cfg, tenant, "llm_api_key").await
+}
+
+/// The app's own media-provider key (`fal_api_key`).
+pub async fn fal_api_key(
+    pool: &PgPool,
+    cfg: &crate::config::Config,
+    tenant: &Tenant,
+) -> Result<Option<crate::providers::llm::SecretString>, crate::AppError> {
+    api_key(pool, cfg, tenant, "fal_api_key").await
+}
+
 /// Read one secret for use. `None` means the app has not set it; an unopenable row is an
 /// error, not a fallback to a deployment key — silently using the wrong credential is how
 /// one tenant gets billed for another.

@@ -63,6 +63,7 @@ pub async fn create(
         return Err(AppError::media_invalid("data is empty"));
     }
     attachment::check_size(bytes.len())?;
+    crate::quota::ensure_storage(&state.pool, user.app_id, bytes.len() as i64).await?;
 
     let (probed_width, probed_height, probed_duration) =
         attachment::probe(&bytes, &modality, &mime);

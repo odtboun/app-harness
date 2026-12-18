@@ -135,6 +135,10 @@ pub struct LlmRequest {
     /// OpenAI's end-user identifier — mapped to our external user id, never trusted for
     /// metering on its own (the run's tenant is the authority).
     pub user: Option<String>,
+    /// Deployment preset that must answer this request, from the app's
+    /// `config.llm.provider` (falling back to the deployment default). `None` means "the
+    /// default backend" (mock, or a direct caller that does not route).
+    pub provider: Option<String>,
 }
 
 impl Default for LlmRequest {
@@ -157,6 +161,7 @@ impl Default for LlmRequest {
             top_p: None,
             response_format: None,
             user: None,
+            provider: None,
         }
     }
 }
@@ -262,7 +267,8 @@ pub type DeltaSink = Arc<dyn Fn(LlmDelta) + Send + Sync>;
 #[async_trait]
 pub trait Llm: Send + Sync {
     async fn complete(&self, req: LlmRequest, delta: DeltaSink) -> anyhow::Result<LlmOutput>;
-    fn provider_name(&self) -> &'static str;
+    /// Preset/provider name for reporting (`openrouter`, `fal`, `mock`).
+    fn provider_name(&self) -> &str;
 }
 
 // ────────────────────────────── OpenRouter ─────────────────────────────────
@@ -270,16 +276,80 @@ pub trait Llm: Send + Sync {
 pub struct OpenRouter {
     client: reqwest::Client,
     cfg: Config,
+    /// Preset name reported by `provider_name()` and on every `LlmOutput`.
+    name: String,
+    /// Base URL, auth header and scheme come from the deployment preset so any
+    /// OpenAI-compatible endpoint fits without a rebuild (`config.llm.provider`).
+    base_url: String,
+    auth_header: String,
+    auth_scheme: String,
+    /// Deployment-level fallback key for this provider (empty under strict BYOK).
+    api_key: String,
 }
 
 impl OpenRouter {
     pub fn new(cfg: Config) -> Self {
+        let preset = crate::config::LlmPreset {
+            name: if cfg.llm.provider == "mock" {
+                "openrouter".into()
+            } else {
+                cfg.llm.provider.clone()
+            },
+            base_url: cfg.llm.base_url.clone(),
+            auth_header: "Authorization".into(),
+            auth_scheme: "Bearer".into(),
+            key_secret: "llm_api_key".into(),
+            default_model: cfg.llm.default_model.clone(),
+            cheap_model: cfg.llm.cheap_model.clone(),
+            fallback_model: cfg.llm.fallback_model.clone(),
+            api_key: cfg.llm.api_key.clone(),
+        };
+        Self::from_preset(cfg, &preset)
+    }
+
+    /// One concrete OpenAI-compatible backend for a deployment preset.
+    pub fn from_preset(cfg: Config, preset: &crate::config::LlmPreset) -> Self {
         let client = reqwest::Client::builder()
             .pool_idle_timeout(Duration::from_secs(90))
             .timeout(Duration::from_secs(120))
             .build()
             .expect("http client");
-        Self { client, cfg }
+        Self {
+            client,
+            cfg,
+            name: preset.name.clone(),
+            base_url: preset.base_url.trim_end_matches('/').to_string(),
+            auth_header: preset.auth_header.clone(),
+            auth_scheme: preset.auth_scheme.clone(),
+            api_key: preset.api_key.clone(),
+        }
+    }
+
+    /// `Authorization`: `Bearer <key>` (OpenRouter/OpenAI) or `Key <key>` (Fal relay).
+    fn auth_value(&self, api_key: Option<&SecretString>) -> String {
+        let key = api_key
+            .map(|k| k.as_str().to_string())
+            .unwrap_or_else(|| self.api_key.clone());
+        if self.auth_scheme.trim().is_empty() {
+            key
+        } else {
+            format!("{} {key}", self.auth_scheme.trim())
+        }
+    }
+
+    fn post(&self, body: &Value, api_key: Option<&SecretString>) -> reqwest::RequestBuilder {
+        let mut req = self
+            .client
+            .post(format!("{}/chat/completions", self.base_url))
+            // a tenant's own key wins; the deployment key is the fallback, not the default
+            .header(&self.auth_header, self.auth_value(api_key))
+            .json(body);
+        if self.name == "openrouter" {
+            req = req
+                .header("HTTP-Referer", "https://leftspin.dev")
+                .header("X-Title", "Leftspin App Harness");
+        }
+        req
     }
 }
 
@@ -425,21 +495,7 @@ impl Llm for OpenRouter {
             body["user"] = json!(user);
         }
 
-        let mut resp = self
-            .client
-            .post(format!("{}/chat/completions", self.cfg.llm.base_url))
-            // a tenant's own key wins; the deployment key is the fallback, not the default
-            .bearer_auth(
-                req.api_key
-                    .as_ref()
-                    .map(|k| k.as_str().to_string())
-                    .unwrap_or_else(|| self.cfg.llm.api_key.clone()),
-            )
-            .header("HTTP-Referer", "https://leftspin.dev")
-            .header("X-Title", "Leftspin App Harness")
-            .json(&body)
-            .send()
-            .await?;
+        let mut resp = self.post(&body, req.api_key.as_ref()).send().await?;
 
         // Not every model accepts `response_format`. Rather than fail a run over it,
         // retry once without it and let the prompt carry the JSON instruction.
@@ -448,24 +504,16 @@ impl Llm for OpenRouter {
             if text.contains("response_format") || text.to_lowercase().contains("json") {
                 tracing::warn!(model = %req.model, "provider rejected response_format; retrying without it");
                 body.as_object_mut().map(|o| o.remove("response_format"));
-                resp = self
-                    .client
-                    .post(format!("{}/chat/completions", self.cfg.llm.base_url))
-                    .bearer_auth(&self.cfg.llm.api_key)
-                    .header("HTTP-Referer", "https://leftspin.dev")
-                    .header("X-Title", "Leftspin App Harness")
-                    .json(&body)
-                    .send()
-                    .await?;
+                resp = self.post(&body, req.api_key.as_ref()).send().await?;
             } else {
-                anyhow::bail!("openrouter 400: {text}");
+                anyhow::bail!("{} 400: {text}", self.name);
             }
         }
 
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("openrouter {status}: {text}");
+            anyhow::bail!("{} {status}: {text}", self.name);
         }
 
         let mut stream = resp.bytes_stream();
@@ -577,7 +625,7 @@ impl Llm for OpenRouter {
             tokens_out,
             cost_micros: cost,
             model: req.model,
-            provider: "openrouter".into(),
+            provider: self.name.clone(),
             cached: false,
             cache_read_tokens: cache_read,
             cache_write_tokens: 0,
@@ -586,8 +634,50 @@ impl Llm for OpenRouter {
         })
     }
 
-    fn provider_name(&self) -> &'static str {
-        "openrouter"
+    fn provider_name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// Routes one request to the deployment preset named by `req.provider` (the app's
+/// `config.llm.provider`); an absent or unknown preset falls back to the deployment
+/// default. Presets are built from deployment config only, so clients never supply URLs.
+pub struct LlmRouter {
+    default: Arc<dyn Llm>,
+    routes: std::collections::HashMap<String, Arc<dyn Llm>>,
+    name: String,
+}
+
+impl LlmRouter {
+    pub fn new(default_name: &str, routes: Vec<(String, Arc<dyn Llm>)>) -> Self {
+        let map: std::collections::HashMap<String, Arc<dyn Llm>> = routes.into_iter().collect();
+        let default = map
+            .get(default_name)
+            .cloned()
+            .or_else(|| map.values().next().cloned())
+            .expect("llm router needs at least one provider");
+        Self {
+            default,
+            routes: map,
+            name: default_name.to_string(),
+        }
+    }
+}
+
+#[async_trait]
+impl Llm for LlmRouter {
+    async fn complete(&self, req: LlmRequest, delta: DeltaSink) -> anyhow::Result<LlmOutput> {
+        let target = req
+            .provider
+            .as_deref()
+            .and_then(|name| self.routes.get(name))
+            .cloned()
+            .unwrap_or_else(|| self.default.clone());
+        target.complete(req, delta).await
+    }
+
+    fn provider_name(&self) -> &str {
+        &self.name
     }
 }
 
@@ -863,7 +953,7 @@ impl Llm for MockLlm {
         })
     }
 
-    fn provider_name(&self) -> &'static str {
+    fn provider_name(&self) -> &str {
         "mock"
     }
 }

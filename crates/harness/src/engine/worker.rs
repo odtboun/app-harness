@@ -85,6 +85,30 @@ async fn execute(
     if run.status == "canceled" {
         return Ok(());
     }
+    // Disabled app: don't execute queued work or call any provider. The run is closed
+    // with a typed error; re-enabling does not replay work that was refused.
+    let disabled: Option<Option<chrono::DateTime<chrono::Utc>>> =
+        sqlx::query_scalar("select disabled_at from apps where id = $1")
+            .bind(app_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    if disabled.flatten().is_some() {
+        let mut blocked_tx = db::begin(&state.pool, &tenant).await?;
+        sqlx::query(
+            "update runs set status = 'failed',
+                error = 'app_disabled: app was disabled by the operator before this run started',
+                finished_at = now(), updated_at = now(), lease_owner = null,
+                lease_expires_at = null
+             where id = $1 and lease_owner = $2 and lease_epoch = $3",
+        )
+        .bind(run_id)
+        .bind(worker)
+        .bind(epoch)
+        .execute(&mut *blocked_tx)
+        .await?;
+        blocked_tx.commit().await?;
+        return Ok(());
+    }
 
     let mut ctx = engine::load_ctx(state, run.clone()).await?;
     let started = std::time::Instant::now();

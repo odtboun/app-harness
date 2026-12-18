@@ -14,6 +14,8 @@ use crate::config::S3Config;
 pub trait BlobStore: Send + Sync {
     async fn put(&self, key: &str, bytes: Vec<u8>) -> anyhow::Result<()>;
     async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>>;
+    /// Remove a blob. A missing object is success (deleting twice is idempotent).
+    async fn delete(&self, key: &str) -> anyhow::Result<()>;
     fn backend(&self) -> &'static str;
 
     /// A time-limited, read-only URL that something without the deployment's credentials can
@@ -53,6 +55,14 @@ impl BlobStore for FsStore {
 
     async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
         Ok(tokio::fs::read(self.root.join(key)).await?)
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        match tokio::fs::remove_file(self.root.join(key)).await {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
     }
 
     fn backend(&self) -> &'static str {
@@ -116,6 +126,14 @@ impl BlobStore for S3Store {
     async fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
         let result = self.store.get(&ObjectPath::from(key)).await?;
         Ok(result.bytes().await?.to_vec())
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<()> {
+        match self.store.delete(&ObjectPath::from(key)).await {
+            Ok(()) => Ok(()),
+            Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(err) => Err(err.into()),
+        }
     }
 
     fn backend(&self) -> &'static str {

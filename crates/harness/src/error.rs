@@ -17,6 +17,14 @@ pub enum AppError {
     Conflict(String),
     #[error("{0}")]
     QuotaExceeded(String),
+    /// `monthly_runs_exceeded` — the app has used its `limits.runs_per_month` allowance.
+    /// Distinct from `quota_exceeded` (spend) so a client can tell the difference.
+    #[error("{0}")]
+    MonthlyRunsExceeded(String),
+    /// `storage_quota_exceeded` — writing this artifact/attachment would exceed
+    /// `limits.storage_bytes`. Raised before any bytes are stored.
+    #[error("{0}")]
+    StorageQuotaExceeded(String),
     /// `rate_limited` — too many requests from this app right now (not a spend limit).
     #[error("{0}")]
     RateLimited(String),
@@ -36,12 +44,20 @@ pub enum AppError {
     /// `media_provider_error` — the media provider itself failed; retryable per its status.
     #[error("{0}")]
     MediaProviderError(String),
+    /// `provider_error` — a text provider (OpenRouter) call failed. Separate from
+    /// `media_provider_error` so a bad provider key is not reported as a media fault.
+    #[error("{0}")]
+    ProviderError(String),
     /// `model_unsupported` — this deployment has no usable binding for the capability, or
     /// the binding it has cannot run right now (a missing key, an unimplemented transport).
     /// `MODEL_BINDINGS.md` §5: `GET /v1/models` reports the same fact as `available: false`,
     /// and an invoke is a typed 4xx **before** a run is queued — never a 500.
     #[error("{0}")]
     ModelUnsupported(String),
+    /// `app_disabled` — the operator suspended this app (nonpayment/cancellation/abuse).
+    /// 403 so a client can stop retrying; data is untouched until re-enabled or deleted.
+    #[error("{0}")]
+    AppDisabled(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
     #[error(transparent)]
@@ -63,6 +79,9 @@ impl AppError {
     pub fn media_provider_error(message: impl Into<String>) -> Self {
         Self::MediaProviderError(format!("media_provider_error: {}", message.into()))
     }
+    pub fn provider_error(message: impl Into<String>) -> Self {
+        Self::ProviderError(format!("provider_error: {}", message.into()))
+    }
     pub fn model_unsupported(message: impl Into<String>) -> Self {
         Self::ModelUnsupported(format!("model_unsupported: {}", message.into()))
     }
@@ -75,13 +94,17 @@ impl AppError {
             AppError::NotFound(_) => "not_found",
             AppError::Conflict(_) => "conflict",
             AppError::QuotaExceeded(_) => "quota_exceeded",
+            AppError::MonthlyRunsExceeded(_) => "monthly_runs_exceeded",
+            AppError::StorageQuotaExceeded(_) => "storage_quota_exceeded",
             AppError::RateLimited(_) => "rate_limited",
             AppError::Unprocessable(_) => "unprocessable",
             AppError::MediaUnsupported(_) => "media_unsupported",
             AppError::MediaInvalid(_) => "media_invalid",
             AppError::MediaTooLarge(_) => "media_too_large",
             AppError::MediaProviderError(_) => "media_provider_error",
+            AppError::ProviderError(_) => "provider_error",
             AppError::ModelUnsupported(_) => "model_unsupported",
+            AppError::AppDisabled(_) => "app_disabled",
             AppError::Sqlx(sqlx::Error::RowNotFound) => "not_found",
             _ => "internal_error",
         }
@@ -97,6 +120,8 @@ impl IntoResponse for AppError {
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::QuotaExceeded(_) => StatusCode::PAYMENT_REQUIRED,
+            AppError::MonthlyRunsExceeded(_) => StatusCode::PAYMENT_REQUIRED,
+            AppError::StorageQuotaExceeded(_) => StatusCode::PAYMENT_REQUIRED,
             AppError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             // A modality nobody supports is a request the caller can fix, so 422;
@@ -105,9 +130,11 @@ impl IntoResponse for AppError {
             AppError::MediaInvalid(_) => StatusCode::BAD_REQUEST,
             AppError::MediaTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::MediaProviderError(_) => StatusCode::BAD_GATEWAY,
+            AppError::ProviderError(_) => StatusCode::BAD_GATEWAY,
             // A capability this deployment cannot run is a request the caller can fix by
             // asking `GET /v1/models` — not a server fault.
             AppError::ModelUnsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::AppDisabled(_) => StatusCode::FORBIDDEN,
             AppError::Sqlx(sqlx::Error::RowNotFound) => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };

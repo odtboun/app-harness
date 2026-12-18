@@ -83,6 +83,17 @@ pub async fn summary(
     .bind(user.app_id)
     .fetch_one(&mut *app_tx)
     .await?;
+    let runs_this_month: i64 = sqlx::query_scalar(
+        "select count(*) from runs where app_id=$1 and created_at >= date_trunc('month', now())",
+    )
+    .bind(user.app_id)
+    .fetch_one(&mut *app_tx)
+    .await?;
+    let storage_bytes: i64 =
+        sqlx::query_scalar("select coalesce(sum(size),0)::bigint from artifacts where app_id=$1")
+            .bind(user.app_id)
+            .fetch_one(&mut *app_tx)
+            .await?;
     app_tx.commit().await?;
 
     Ok(Json(json!({
@@ -91,6 +102,12 @@ pub async fn summary(
         "app": {
             "spend_micros": app_spend,
             "protected_users": protected_users,
+            "runs_this_month": runs_this_month,
+            "storage_bytes": storage_bytes,
+            "storage_limit_bytes": app_cfg
+                .pointer("/limits/storage_bytes")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
             "limits": app_cfg.get("limits").cloned().unwrap_or(json!({})),
             "plan": app_cfg.get("plan").cloned().unwrap_or(json!("dev")),
         }

@@ -12,6 +12,7 @@ pub mod error;
 pub mod prompt;
 pub mod providers;
 pub mod push;
+pub mod quota;
 pub mod redact;
 pub mod secrets;
 pub mod seed;

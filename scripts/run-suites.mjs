@@ -38,6 +38,11 @@ const STEPS = [
   { name: "partner", cmd: ["node", "e2e/partner.mjs"] },
   { name: "admin-ui", cmd: ["node", "e2e/ui.mjs"] },
   { name: "byok", cmd: ["node", "e2e/byok.mjs"] },
+  { name: "byok-live", cmd: ["node", "e2e/byok_live.mjs"] },
+  { name: "media-live", cmd: ["node", "e2e/media_live.mjs"] },
+  { name: "fal-text-live", cmd: ["node", "e2e/fal_text_live.mjs"] },
+  { name: "lifecycle", cmd: ["node", "e2e/lifecycle.mjs"] },
+  { name: "cloud", cmd: ["node", "e2e/cloud.mjs"] },
 ];
 
 async function preflight() {

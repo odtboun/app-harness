@@ -71,7 +71,8 @@ check("app list requires the bootstrap key", noAuth.status === 401, `status=${no
 const wrongSecret = await apiCall("GET", `/v1/admin/apps/${appId}`, { "x-secret-key": "sk_wrong" });
 check("a wrong app secret is rejected", wrongSecret.status === 403, `status=${wrongSecret.status}`);
 
-const patched = await apiCall("PATCH", `/v1/admin/apps/${appId}`, { "x-secret-key": secret }, {
+// plan/limits are operator-owned (the app secret may not raise its own caps)
+const patched = await apiCall("PATCH", `/v1/admin/apps/${appId}`, { "x-admin-key": ADMIN }, {
   config: { plan: "probe-v2" },
 });
 check("config patch is applied", patched.json.config?.plan === "probe-v2", `plan=${patched.json.config?.plan}`);

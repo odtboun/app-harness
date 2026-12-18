@@ -76,20 +76,79 @@ pub async fn app_config_for(pool: &sqlx::PgPool, app_id: Uuid) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+/// The OpenAI-compatible text provider preset this app routes to. `config.llm.provider`
+/// picks a deployment preset (`openrouter`, `fal`, or an `LLM_EXTRA_PROVIDERS` entry);
+/// absent falls back to the deployment default. `None` means the deployment runs the
+/// mock provider (tests/offline), where no real preset applies.
+pub fn llm_preset_for<'a>(
+    cfg: &'a crate::config::Config,
+    app_cfg: &Value,
+) -> Option<&'a crate::config::LlmPreset> {
+    if !cfg.llm_provider_live() {
+        return None;
+    }
+    let name = app_cfg
+        .pointer("/llm/provider")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(cfg.llm.provider.as_str());
+    cfg.llm_preset(name)
+        .or_else(|| Some(cfg.default_llm_preset()))
+}
+
+/// The provider label reported for an app's text calls (mock when offline).
+pub fn llm_provider_name(cfg: &crate::config::Config, app_cfg: &Value) -> String {
+    llm_preset_for(cfg, app_cfg)
+        .map(|preset| preset.name.clone())
+        .unwrap_or_else(|| cfg.llm.provider.clone())
+}
+
+/// The app's text provider preset and its decrypted key for one call.
+///
+/// The key secret name comes from the chosen preset: `llm_api_key` for OpenRouter,
+/// `fal_api_key` for Fal's OpenRouter relay (one Fal key covers text and media), or the
+/// preset's own `key_secret` for an `LLM_EXTRA_PROVIDERS` entry.
+pub async fn resolve_text_key<'a>(
+    pool: &sqlx::PgPool,
+    cfg: &'a crate::config::Config,
+    tenant: &Tenant,
+    app_cfg: &Value,
+) -> Result<
+    (
+        Option<&'a crate::config::LlmPreset>,
+        Option<crate::providers::llm::SecretString>,
+    ),
+    AppError,
+> {
+    let Some(preset) = llm_preset_for(cfg, app_cfg) else {
+        return Ok((None, None));
+    };
+    let key = crate::byok::api_key(pool, cfg, tenant, &preset.key_secret).await?;
+    Ok((Some(preset), key))
+}
+
 pub fn route_model(cfg: &crate::config::Config, app_cfg: &Value, source: &str) -> String {
+    let preset = llm_preset_for(cfg, app_cfg);
     let cheap_sources = app_cfg
         .pointer("/routing/cheap_sources")
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|s| s.as_str()).collect::<Vec<_>>())
         .unwrap_or_default();
     if cheap_sources.iter().any(|s| source.eq_ignore_ascii_case(s)) {
-        cfg.llm.cheap_model.clone()
+        preset
+            .map(|p| p.cheap_model.clone())
+            .unwrap_or_else(|| cfg.llm.cheap_model.clone())
     } else {
         app_cfg
             .pointer("/models/default")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
-            .unwrap_or_else(|| cfg.llm.default_model.clone())
+            .unwrap_or_else(|| {
+                preset
+                    .map(|p| p.default_model.clone())
+                    .unwrap_or_else(|| cfg.llm.default_model.clone())
+            })
     }
 }
 
@@ -143,6 +202,8 @@ pub async fn store_artifact(
         content_type,
     );
     let size = bytes.len() as i64;
+    // Enforced before the blob is written, so a full plan leaves no orphan bytes.
+    crate::quota::ensure_storage(&io.pool, io.tenant.app_id, size).await?;
     // S3 (MinIO locally, S3 in prod) — the API never serves from disk directly.
     io.blobs
         .put(&key, bytes)
@@ -280,6 +341,56 @@ pub fn system_prompt(app_cfg: &Value, default_prompt: &str) -> String {
         .and_then(|v| v.as_str())
         .unwrap_or(default_prompt)
         .to_string()
+}
+
+/// Fail before calling a provider when no text-provider key exists at all for the
+/// selected preset: neither the app's stored secret (`preset.key_secret`) nor that
+/// provider's deployment-level key. Without this the request would go out with an empty
+/// key and surface as an opaque 401.
+pub fn ensure_llm_key(
+    cfg: &crate::config::Config,
+    app_id: uuid::Uuid,
+    preset: Option<&crate::config::LlmPreset>,
+    key: &Option<crate::providers::llm::SecretString>,
+) -> Result<(), crate::AppError> {
+    let Some(preset) = preset else {
+        return Ok(());
+    };
+    if key.is_none() && preset.api_key.trim().is_empty() {
+        let hint = if preset.key_secret == "llm_api_key" {
+            "sk-…"
+        } else {
+            "your provider key"
+        };
+        return Err(crate::AppError::model_unsupported(format!(
+            "no text provider key for this app: store your {} key (BYOK) with \
+             PUT {}/v1/admin/apps/{}/secrets/{}, header x-secret-key, body {{\"value\":\"{hint}\"}}",
+            preset.name,
+            cfg.public_base_url.trim_end_matches('/'),
+            app_id,
+            preset.key_secret
+        )));
+    }
+    Ok(())
+}
+
+/// Fail before calling a media provider when no media-provider key exists at all:
+/// neither the app's stored `fal_api_key` nor a deployment-level `FAL_KEY`. Same idea as
+/// `ensure_llm_key` — a typed 422 naming the secrets endpoint, never an empty-key vendor 401.
+pub fn ensure_media_key(
+    cfg: &crate::config::Config,
+    app_id: uuid::Uuid,
+    key: &Option<crate::providers::llm::SecretString>,
+) -> Result<(), crate::AppError> {
+    if cfg.media.provider == "fal" && key.is_none() && cfg.media.api_key.trim().is_empty() {
+        return Err(crate::AppError::model_unsupported(format!(
+            "no media provider key for this app: store your Fal key (BYOK) with \
+             PUT {}/v1/admin/apps/{}/secrets/fal_api_key, header x-secret-key, body {{\"value\":\"…\"}}",
+            cfg.public_base_url.trim_end_matches('/'),
+            app_id
+        )));
+    }
+    Ok(())
 }
 
 pub fn request(model: String, messages: Vec<Msg>, task: &str, json_mode: bool) -> LlmRequest {

@@ -40,6 +40,7 @@ pub async fn create(
     let Some((app_id, app_name, slug, config)) = app else {
         return Err(AppError::Unauthorized("unknown app key".into()));
     };
+    crate::auth::require_app_enabled(&state, app_id).await?;
 
     let tenant = Tenant::app(app_id);
     let mut tx = db::begin(&state.pool, &tenant).await?;
@@ -101,8 +102,8 @@ pub async fn create(
         "runtime": {
             "llm_provider": state.llm.provider_name(),
             "media_provider": state.media.provider_name(),
-            "live_llm": state.cfg.llm_is_live(),
-            "live_media": state.cfg.media_is_live(),
+            "live_llm": state.cfg.llm_provider_live() || state.cfg.llm_is_live(),
+            "live_media": state.cfg.media_provider_live() || state.cfg.media_is_live(),
             "now": Utc::now().to_rfc3339(),
         }
     })))
@@ -122,5 +123,6 @@ pub async fn public_app(
     let Some((id, name, slug)) = app else {
         return Err(AppError::NotFound("app not found".into()));
     };
+    crate::auth::require_app_enabled(&state, id).await?;
     Ok(Json(json!({ "id": id, "name": name, "slug": slug })))
 }

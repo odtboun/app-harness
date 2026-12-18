@@ -48,10 +48,11 @@ async function until(fn, { timeout = 40_000, interval = 400, label = "condition"
   throw new Error(`timeout waiting for ${label}`);
 }
 
-async function http(method, url, { token, admin, body } = {}) {
+async function http(method, url, { token, admin, operator, body } = {}) {
   const headers = { "content-type": "application/json" };
   if (token) headers.authorization = `Bearer ${token}`;
   if (admin) headers["x-secret-key"] = admin;
+  if (operator) headers["x-admin-key"] = operator;
   const res = await fetch(`${API}${url}`, {
     method,
     headers,
@@ -95,6 +96,7 @@ for (const app of [luma, nova]) {
   const cfg = row.body.config ?? row.body.app?.config ?? {};
   await http("PATCH", `/v1/admin/apps/${app.id}`, {
     admin: app.secret_key,
+    operator: process.env.ADMIN_KEY,
     body: { config: { ...cfg, limits: { ...(cfg.limits ?? {}), monthly_credits_micros: 500_000_000 } } },
   });
 }
