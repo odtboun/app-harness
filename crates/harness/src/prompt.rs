@@ -1,6 +1,6 @@
 //! Prompt packaging — the spec, in Rust.
 //!
-//! This is the runtime's half of `docs/HARNESS_RUNTIME_CONTRACT.md` §2.2, and it
+//! This is the runtime's half of `docs/SDK_HARNESS_CONTRACT.md` §2.2, and it
 //! is deliberately an implementation of *the same rules* as
 //! `app-sdk/src/context/packager.ts`, not a similar idea:
 //!
@@ -128,7 +128,7 @@ pub struct PackedRun {
 }
 
 /// Parse the stored `spec` into a context. The shape is documented in
-/// [`docs/HARNESS_RUNTIME_CONTRACT.md`] and produced by the CLI, which is what does
+/// [`docs/SDK_HARNESS_CONTRACT.md`] and produced by the CLI, which is what does
 /// the YAML parsing — this service never needs a YAML dependency.
 pub fn context_from_spec(spec: &Value, version: i32, config_hash: &str) -> AppContext {
     let tools = spec

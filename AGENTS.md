@@ -63,8 +63,8 @@ harness init --api https://<url> --admin-key <ADMIN_KEY> \
 
 Prints `pk_…` (goes in the app) and `sk_…` (stays on the operator's machine; use it for
 `harness apps config|show|rotate` and `leftspin runs …`). The hosted, self-serve product
-(claim, plans, Stripe) lives in the private `leftspin-cloud` repo and creates apps through
-the same admin API.
+(claim, plans, onboarding) lives in a separate control plane and creates apps through the
+same admin API.
 
 ## Migrate an existing backend endpoint
 
@@ -136,4 +136,5 @@ do not bypass it.
 - **Semantic caching** — only exact (hash) caching.
 - **Multi-region, SLA, BYOC** — single region; BYOC is a documented boundary, not a feature.
 
-Everything else in `docs/OFFERING.md` marked `0 ✅` in `docs/OFFERING_STAGES.md` is real and tested.
+Everything listed as shipped and tested in this repository's e2e suites is real and exercised:
+`make e2e` runs all 17 suites.

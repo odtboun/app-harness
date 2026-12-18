@@ -6,7 +6,7 @@ help:
 	@echo "make setup    install node deps + build the SDK and the Rust binaries"
 	@echo "make dev      boot the native sandbox (postgres, minio, api, worker, sink)"
 	@echo "make stop     stop api + worker + sink"
-	@echo "make e2e      39 App Harness checks (kill/restart, retry, stream reconnect, isolation)"
+	@echo "make e2e      17 suites · 345 checks (kill/restart, retry, stream reconnect, isolation, BYOK, lifecycle)"
 	@echo "make e2e-workbench  16 control-plane checks (apps, keys, audit, rotation, CLI)"
 	@echo "make ios      open the demo app in the iOS simulator (Android: make android)"
 	@echo "make doctor   check local wiring"

@@ -187,7 +187,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     };
 
     // ── prompt packaging ────────────────────────────────────────────────────
-    // Exactly one place assembles the prompt (docs/HARNESS_RUNTIME_CONTRACT.md
+    // Exactly one place assembles the prompt (docs/SDK_HARNESS_CONTRACT.md
     // §2.2). The app prefix is identical for every user of this app; the per-user
     // block is the second breakpoint and never touches the prefix. Memory used to
     // be concatenated into the system prompt, which made every user's prefix

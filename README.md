@@ -10,7 +10,7 @@ Apache-2.0.** The embedded library and its CLI (`leftspin-sdk`, `leftspin init`)
 
 > **Status: M0 — working local sandbox.** Real Rust service, real Postgres, real S3 API, real worker
 > process, real SDK, real iOS/Android app. Model providers are deterministic mocks until you add keys.
-> What it does and does not prove: [`docs/MVP_SCOPE.md`](docs/MVP_SCOPE.md).
+> Known gaps are listed in [`AGENTS.md`](AGENTS.md).
 
 ---
 
@@ -38,7 +38,7 @@ The agent-reader entry point is [`AGENTS.md`](AGENTS.md); the same content is at
 ```bash
 make setup    # node deps + SDK build + cargo build
 make dev      # postgres, minio(S3), migrations, 2 demo apps, API, worker, signal sink
-make e2e      # 130 checks (39 App Harness + 16 workbench + 75 stage-0), incl. killing the worker mid-job
+make e2e      # 17 suites, 345 checks; includes killing the worker mid-job
 make ios      # demo app in the iOS simulator     (android: make android)
 ```
 
@@ -140,7 +140,7 @@ Sign in with two different user ids to see the isolation proof — the second us
 ## Prove it
 
 ```bash
-make e2e            # 130 checks: App Harness, workbench, stage-0 additions (~5 min)
+make e2e            # 17 suites · 345 checks: App Harness, workbench, BYOK, lifecycle, cloud, stage-0 (~5 min)
 make e2e-workbench  # control plane: 16 checks (apps, keys, audit, rotation, CLI)
 make e2e-docker     # container path: 9 checks, includes killing the worker *container*
 ```
@@ -193,10 +193,6 @@ One image is a complete backend (Postgres + API + worker + scheduler):
 ```bash
 make deploy-image                 # or: docker build -f deploy/allinone/Dockerfile -t app-harness:allinone .
 make deploy-local                 # run it on :8090 with demo apps, mock models
-
-# maritime.sh (~$1-2/mo, public HTTPS, sleeps when idle)
-maritime create my-app --repo https://github.com/<you>/<repo> \
-  --dockerfile deploy/allinone/Dockerfile --public --port 8080 --memory 4096
 
 # or any VPS, from this checkout — one command, prints the admin key at the end
 harness deploy --host root@host --domain api.example.com --email you@example.com
@@ -366,7 +362,7 @@ packages/client-swift/   LeftspinClient Swift package (iOS/macOS)
 apps/demo-mobile/        Expo app (iOS + Android + web)
 e2e/                     acceptance suite + container smoke test
 scripts/                 dev/stop/worker helpers, signal sink, client env writer
-docs/                    MVP_SCOPE · ARCHITECTURE · V1_PLAN · STRATEGY · BUILD_BRIEF
+docs/                    ARCHITECTURE · SDK_HARNESS_CONTRACT · DEPLOY · MIGRATION · NAMING
 ```
 
 ---
@@ -444,8 +440,8 @@ because the approval gate is real. The journal shows `plan attempt=1`, `generate
 Mocks are deterministic and offline; the live OpenRouter/fal paths are implemented but unexercised
 until you add keys. Push is inbox + local notification (no APNs/FCM credentials in the sandbox). SSE
 reads with a 55 ms poll (`pg_notify` is emitted; a listener is the v1 optimisation). Single region,
-single Postgres: M0 proves correctness, not throughput. Full list in
-[`docs/MVP_SCOPE.md`](docs/MVP_SCOPE.md).
+single Postgres: M0 proves correctness, not throughput. The full list of known gaps is in
+[`AGENTS.md`](AGENTS.md).
 
 ---
 
@@ -464,15 +460,11 @@ product.
 
 | Doc | What's in it |
 |---|---|
-| [`docs/MVP_SCOPE.md`](docs/MVP_SCOPE.md) | what the MVP proves, claim by claim, and how to disprove it |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | engine semantics, isolation model, DDIA properties, failure modes |
-| [`docs/ARCHITECTURE_STAGES.md`](docs/ARCHITECTURE_STAGES.md) | the three stages (local → pilot → commercial), the workbench/App Harness split, and what must be true before each stage |
-| [`docs/PROD_ARCHITECTURE.md`](docs/PROD_ARCHITECTURE.md) | production cloud choice, services, DB/queue/cache/observability, cost tiers, and what I'd change from the current plan |
-| [`docs/OFFERING.md`](docs/OFFERING.md) | the complete offering, 79 items in 9 groups |
-| [`docs/OFFERING_STAGES.md`](docs/OFFERING_STAGES.md) | every offering item → stage, with reason, plus the 7 cheap stage-0 additions |
-| [`docs/DEPLOY.md`](docs/DEPLOY.md) | one-container deploy: maritime.sh (~$1/mo), a VPS, or a laptop |
+| [`docs/SDK_HARNESS_CONTRACT.md`](docs/SDK_HARNESS_CONTRACT.md) | the HTTP and artifact contract between the App SDK and the service |
+| [`docs/DEPLOY.md`](docs/DEPLOY.md) | one-container deploy on a VPS or a laptop, backups and the production guard |
 | [`docs/OSS_BOUNDARY.md`](docs/OSS_BOUNDARY.md) | what is Apache-2.0, what is MIT, and why |
-| [`docs/V1_PLAN.md`](docs/V1_PLAN.md) | what a sellable v1 needs, milestones, scope boundary, open decisions |
+| [`docs/NAMING.md`](docs/NAMING.md) | names for the service, SDK, plans and identifiers |
+| [`docs/MIGRATION.md`](docs/MIGRATION.md) | replace one existing backend endpoint without touching the UI |
+| [`docs/OPENAI_COMPAT.md`](docs/OPENAI_COMPAT.md) | the OpenAI-compatible text surface |
 | [`docs/IOS_CLIENT.md`](docs/IOS_CLIENT.md) | adding the Swift package to an Xcode app (ATS, base URL, key model) |
-| [`docs/STRATEGY.md`](docs/STRATEGY.md) | positioning, market, pricing, pitch |
-| [`docs/BUILD_BRIEF.md`](docs/BUILD_BRIEF.md) | original engineering brief (historical) |

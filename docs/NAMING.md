@@ -11,14 +11,14 @@
 | Artifact | Name | Identifiers |
 |---|---|---|
 | service, self-hosted | **Leftspin App Harness** (App Harness) | repo `odtboun/app-harness`, crate `crates/harness`, binary `harness`, DB `app_harness`, role `harness_app`, bucket `app-harness-artifacts`, env `HARNESS_*`, image `app-harness:allinone` |
-| service, hosted | **Leftspin Cloud** (plans: Hobby · Solo · Plus) | private repo `odtboun/leftspin-cloud`; control plane in front of the same image |
+| service, hosted | **Leftspin Cloud** (plans: Hobby · Solo · Plus · Team) | separate hosted control plane in front of the same image |
 | embedded library | **Leftspin App SDK** (App SDK) | repo `odtboun/app-sdk`, npm `leftspin-sdk`, bin `leftspin` |
 | thin clients | **Leftspin API clients** | `packages/client-ts` (npm `leftspin-client`, class `LeftspinClient`), `packages/client-swift` (module `LeftspinClient`) |
 
 Commands: operator `harness serve|worker|migrate|seed|doctor`; developer
 `leftspin init|run|dev|eval|call|bench` (plus `leftspin init --api`, `push`, `runs` for a deployment).
 
-Licences: **SDK MIT**, **App Harness and API clients Apache-2.0** (repos still private). BSL is dropped.
+Licences: **SDK MIT**, **App Harness and API clients Apache-2.0**.
 
 ## 2. Pre-decided ambiguities
 
@@ -29,7 +29,7 @@ These are the cases that would otherwise be resolved differently in every file.
 | Class name for the SDK's entry point | **Shipped: `createHarness()` returning `AppHarness`.** Renaming it to `Leftspin` is *proposed*, not shipped — do not write code or docs against `Leftspin` until the package exports it. |
 | Does a `RemoteHarness` class exist? | **Yes** — `RemoteHarness` and `createRemoteHarness()` (`src/remote/client.ts`), exported from the package. Folding it into one class with a `Store` is *proposed*, not implemented. |
 | The SKU ladder | **SDK → Gateway → Harness → Studio → Enterprise**, Partner alongside. The tier formerly called "Runtime" is the **Harness** plan; the free rung is the **SDK**. |
-| "runtime A / B / C" | **Allowed only** as the defined execution environments of `EXECUTION_ENVIRONMENTS.md`, always with the letter, never as the product. |
+| "runtime A / B / C" | **Allowed only** as the defined execution environments (A: request/worker, B: sandbox, C: session VM), always with the letter, never as the product. |
 | "general harness", "Pi harness", "coding harness" | **Allowed.** Other people's harnesses, always lowercase and qualified. |
 | "Node runtime", "runtime dependencies", "at runtime" | **Allowed.** Generic technology sense. |
 | `leftspin/` app-context dir, `leftspin.config.ts`, `LEFTSPIN_*` | **Unchanged.** Brand strings, not product names. |

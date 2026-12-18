@@ -1,9 +1,9 @@
 #!/bin/sh
 # One container: Postgres + migrations + API + worker.
 #
-# This is the shape a $1/month box needs, and it is the same artifact everywhere:
-# maritime.sh (--repo … --public --port 8080), a plain VPS, Fly, Railway, or a
-# laptop. State lives in /data, so the container can be replaced without data loss.
+# This is the shape a small box needs, and it is the same artifact everywhere:
+# a plain VPS, Fly, Railway, or a laptop. State lives in /data, so the container can be
+# replaced without data loss.
 set -eu
 
 PGDATA="${PGDATA:-/data/pg}"
