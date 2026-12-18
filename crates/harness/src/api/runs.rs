@@ -37,7 +37,7 @@ pub struct CreateRun {
     /// run id) and the claim query skips it until it is due.
     #[serde(default)]
     pub schedule_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Optional workload shape (docs/HARNESS_RUNTIME_CONTRACT.md §2.3).
+    /// Optional workload shape (docs/SDK_HARNESS_CONTRACT.md §2.3).
     #[serde(default)]
     pub shape: Option<String>,
     /// Playbooks from the app context, appended to the tail for this run only.

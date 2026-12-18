@@ -47,8 +47,8 @@ ssh root@your-host 'cd /opt/leftspin && ./bootstrap.sh api.example.com'
 
 Point an A record at the host before running: Caddy needs the domain to resolve.
 
-Sandboxes such as maritime are the right home for per-user compute at v1.5, not for the service —
-a sleeping box does not fire the timers the worker exists to fire, so runs only resume when someone
+Ephemeral sleep-when-idle sandboxes are the right home for per-user compute at v1.5, not for the
+service — a sleeping box does not fire the timers the worker exists to fire, so runs only resume when someone
 touches the URL. A box that keeps the worker awake is the whole point of this section.
 
 ### The single-box runbook (the shape to run for a few partners)
@@ -273,8 +273,7 @@ catches.
 
 **An untested backup is a wish.** Run `restore-drill.sh` before the first paying customer, and after any
 migration that changes a table the drill counts. If it prints zeros, the deployment has no backups,
-whatever the directory listing says. This is the same rule as PITR in
-[`ARCHITECTURE_STAGES.md`](ARCHITECTURE_STAGES.md) §2: durability is not replication, and a backup is not
+whatever the directory listing says. This is the same rule as PITR in an architecture review: durability is not replication, and a backup is not
 a backup until it has been restored.
 
 ### Drill log

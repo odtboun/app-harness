@@ -293,7 +293,7 @@ await http("PATCH", `/v1/admin/apps/${nova.id}`, {
 
 // ── 9. the app prefix: one byte string per app, shared by every user ────────
 //
-// docs/HARNESS_RUNTIME_CONTRACT.md §2.2. Two runs from two different users of the
+// docs/SDK_HARNESS_CONTRACT.md §2.2. Two runs from two different users of the
 // same app must send byte-identical prefix bytes, or the provider's prefix cache can
 // never hit and every "caching" number is fiction.
 const prefixApp = apps.find((a) => a.slug === "luma-studio");
@@ -469,7 +469,7 @@ check(
 );
 // ── 11b. media: image, audio and video in and out ───────────────────────────
 //
-// app-sdk/docs/MEDIA.md, wired through docs/HARNESS_RUNTIME_CONTRACT.md §2.6.
+// app-sdk/docs/MEDIA.md, wired through docs/SDK_HARNESS_CONTRACT.md §2.6.
 // Three things are asserted here that a unit test cannot: the bytes survive the blob
 // store, the pipeline is actually journaled, and an attachment does not touch the app
 // prefix (MEDIA.md §10.1).

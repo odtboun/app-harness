@@ -19,7 +19,7 @@ pub trait BlobStore: Send + Sync {
     fn backend(&self) -> &'static str;
 
     /// A time-limited, read-only URL that something without the deployment's credentials can
-    /// fetch — the vendor-upload seam (`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6).
+    /// fetch — the vendor-upload seam (`docs/SDK_HARNESS_CONTRACT.md` §2.6).
     ///
     /// A model provider takes a URL for media input and never inline bytes, so the runtime
     /// has to hand it one. `None` means this backend cannot mint one (the local filesystem

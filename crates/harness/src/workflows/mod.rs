@@ -15,7 +15,7 @@ pub mod subscriptions;
 
 /// One place that decides where an artifact's bytes live and what extension they get.
 /// Attachments have no run yet, so `run_id` is optional — the row's `run_id` is nullable
-/// by design (`docs/HARNESS_RUNTIME_CONTRACT.md` §2.6).
+/// by design (`docs/SDK_HARNESS_CONTRACT.md` §2.6).
 pub fn artifact_key(
     app_id: Uuid,
     user_id: Option<Uuid>,

@@ -3,9 +3,11 @@
 node_modules/
 .build/
 .swiftpm/
-packages/client-ts/dist/
 apps/demo-mobile/.expo/
 apps/demo-mobile/dist/
+
+# local research / private scratch
+/simulations/
 
 # local sandbox state (postgres data lives outside; this is blobs, logs, pids)
 /.data

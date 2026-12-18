@@ -1,20 +1,17 @@
 # App SDK ↔ App Harness contract — one loop, two implementations
 
-> **Status: proposed.** Subordinate to [`OFFERINGS_AND_STACK.md`](OFFERINGS_AND_STACK.md) for the compute
-> model and to [`SDK_PLAN.md`](SDK_PLAN.md) for the SDK's own design. **Authoritative
-> for one thing:** the HTTP and artifact contract between `leftspin-sdk` (separate MIT repo,
-> `odtboun/app-sdk`) and this service. Where this document and the code disagree, one of them is
-> a bug — name it in a PR rather than picking a side in chat.
+> **Status: proposed.** **Authoritative for one thing:** the HTTP and artifact contract between
+> `leftspin-sdk` (separate MIT repo, `odtboun/app-sdk`) and this service. Where this document and the
+> code disagree, one of them is a bug — name it in a PR rather than picking a side in chat.
 >
-> Companions: [`EXECUTION_ENVIRONMENTS.md`](EXECUTION_ENVIRONMENTS.md) (three runtimes, A/B/C),
-> [`ARCHITECTURE.md`](ARCHITECTURE.md) (engine semantics), [`ARCHITECTURE_STAGES.md`](ARCHITECTURE_STAGES.md)
-> (stage topology), [`OSS_BOUNDARY.md`](OSS_BOUNDARY.md) (licence split).
+> Companions: [`ARCHITECTURE.md`](ARCHITECTURE.md) (engine semantics),
+> [`OSS_BOUNDARY.md`](OSS_BOUNDARY.md) (licence split).
 >
 > **Terms, since the rename inverted two words.** This repo — the service — is the **Leftspin App
 > Harness** (binary `harness`, operator commands `harness serve|worker|migrate|seed|doctor`). The library
 > that supplies the loop is the **Leftspin App SDK** (`leftspin-sdk`, MIT, `odtboun/app-sdk`, CLI
 > `leftspin`). Below, "the SDK" always means the library and "the App Harness" always means this service;
-> "runtime A/B/C" are the execution environments of `EXECUTION_ENVIRONMENTS.md`, not a product.
+> "runtime A/B/C" are the execution environments (request/worker, sandbox, session VM), not a product.
 
 ---
 
@@ -47,7 +44,7 @@ that decompose cost**, and **tool declarations that carry a reconciliation mode*
 ```
 
 **The SDK is never in the request path, at any level.** That is not a preference; it follows from
-`EXECUTION_ENVIRONMENTS.md` §1: runtime A is a normal service holding DB connections, and putting a Node
+the execution model: runtime A is a normal service holding DB connections, and putting a Node
 process between the phone and the engine would add a hop, a second failure domain and a second place
 where the prompt is assembled. The SDK is (a) the OSS on-ramp, (b) the local eval/dev loop, (c) the
 reference implementation the Rust one is checked against.
@@ -307,8 +304,8 @@ than trust them.
 
 ### 2.7 Compute leases
 
-`compute` is **one tool** whose backend is a binding — `maritime` | `e2b` | `substrate` — and never a
-product surface of its own. The run names the tool; the binding decides who rents the machine. State is
+`compute` is **one tool** whose backend is a binding — e.g. an ephemeral microVM provider or a
+sandbox API — and never a product surface of its own. The run names the tool; the binding decides who rents the machine. State is
 hydrated from the content-addressed store into a per-session machine, the work runs there, the state is
 flushed back, and the machine is destroyed at run end: nothing authoritative lives on it, so a lost or
 leaked machine leaks a copy of state the store already owns, and a crash costs a re-hydrate rather than a
@@ -316,11 +313,11 @@ recovery. Credentials reach the machine the same way they reach any other tool �
 the egress proxy (§2.5.1), never as a value in the workspace. **The App Harness does not build hypervisors**;
 it owns leases, hydration, cost attribution and the record of what touched which machine.
 
-Reference backend: `docs/BOAT_FOR_MOBILE.md`. maritime ephemeral pricing is $0.0055/vCPU-hour +
-$0.00275/GB-hour, so a 2 vCPU / 4 GB machine is ~$0.022/hr — a per-session cost in the fractions of a cent
-($0.0004 for a one-minute session), with no cluster to operate and no capacity to pre-buy. The bound is
-what makes compute a tool rather than a fleet: at that price, a session can be created for one run and
-thrown away, which is the only shape that survives "10,000 users × always-on".
+Reference backend: a per-session microVM is created for one run, hydrated from the content-addressed
+store, and destroyed at run end. A 2 vCPU / 4 GB machine is fractions of a cent per minute, with no
+cluster to operate and no capacity to pre-buy. The bound is what makes compute a tool rather than a
+fleet: a session can be created for one run and thrown away, which is the only shape that survives
+"10,000 users × always-on".
 
 Status: `Designed; not implemented — gated on item 5`.
 
@@ -367,7 +364,7 @@ than discovered by an integrator.
 ## 4. The levels
 
 These are **product levels**, not a new taxonomy: each is a subset of runtime **A**, plus **C** at the top.
-See `EXECUTION_ENVIRONMENTS.md` §1 for A/B/C.
+See the runtime A/B/C notes below for the environment split.
 
 | Level | What the customer buys | What runtime A must have | Trigger to promote |
 |---|---|---|---|
@@ -489,7 +486,7 @@ technical buyer's questions.
 ## References
 
 - `app-sdk/ARCHITECTURE.md` — the loop, the write ordering, the four crash windows, deviations
-  from `SDK_PLAN.md`.
+  from the original SDK design plan.
 - `app-sdk/src/context/packager.ts` — the reference packager (§2.2 is a description of it).
 - `app-sdk/src/loop/tools.ts` — idempotency key and the three modes (§2.5).
 - `app-sdk/src/remote/client.ts` — the client side of §2.3/§2.4, and `mapEvent` as the escape

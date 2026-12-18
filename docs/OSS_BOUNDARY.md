@@ -1,26 +1,25 @@
 # OSS boundary — what is free and what is paid
 
-> **Status: decided for the name change, still not published.** `LICENSE` is Apache-2.0 and
-> `crates/harness/Cargo.toml` declares it; the repository stays private until the founder publishes
-> it. This document records the split so it is concrete and reviewable.
+> **Status: in effect.** `LICENSE` is Apache-2.0 and `crates/harness/Cargo.toml` declares it. This
+> document records the split so it is concrete and reviewable.
 
 ---
 
 ## 1. The decision, in one paragraph
 
 The **App Harness is Apache-2.0, in full**. The service in this repo — `crates/`, migrations,
-`compose.yaml`, `Dockerfile`, `Makefile`, `scripts/`, `infra/`, `.github/` — is the whole product, and
+`compose.yaml`, `Dockerfile`, `Makefile`, `scripts/`, `.github/` — is the whole product, and
 it is free to read, build, run and self-host, including in production, including for other people's
 users. The embedded library (`leftspin-sdk`, in the App SDK repo) is **MIT**, because it is copied into
 customer apps and a legal review on the adoption path costs more than it protects. The **API clients**
 (TypeScript and Swift) are **Apache-2.0**: they ship inside app binaries, so the explicit patent grant
-and trademark clause are worth the two extra clauses. What is paid is **App Harness Cloud** — the
+and trademark clause are worth the two extra clauses. What is paid is **Leftspin Cloud** — the
 hosted version of exactly this binary, with upgrades, backups, and someone on call. The moat is the
 operation, not a licence restriction.
 
 | Half | Paths | License | The sentence it implements |
 |---|---|---|---|
-| Harness core — the product | `crates/`, `compose.yaml`, `Dockerfile`, `Makefile`, `scripts/`, `infra/`, `.github/` | **Apache-2.0** | "one container, your cloud, your keys" |
+| Harness core — the product | `crates/`, `compose.yaml`, `Dockerfile`, `Makefile`, `scripts/`, `.github/` | **Apache-2.0** | "one container, your cloud, your keys" |
 | Embedded SDK | `odtboun/app-sdk` (package `leftspin-sdk`) | **MIT** | "free to embed and ship" |
 | API clients | `packages/client-ts` (TypeScript), `packages/client-swift` (Swift), `apps/demo-mobile`, `docs/`, `e2e/` | **Apache-2.0** | "copy it into your app and your pipeline" |
 
@@ -141,6 +140,5 @@ will you?" Both are legitimate; only one has a bill.
 
 ## 8. What this does not decide
 
-Nothing here changes code behaviour, the offering text, or the stage map. #74 stays a stage-0 decision
-in [`OFFERING_STAGES.md`](OFFERING_STAGES.md) until it is signed off; if the founder changes the split,
-only the table in §3 and the files named in §6 move.
+Nothing here changes code behaviour or the licence split; the table in §3 is the record and the files
+named in §6 are the licensed surface.

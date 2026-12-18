@@ -811,7 +811,7 @@ pub async fn run_events(
     ))
 }
 
-// ── app contexts (docs/HARNESS_RUNTIME_CONTRACT.md §2.1) ──────────────────────
+// ── app contexts (docs/SDK_HARNESS_CONTRACT.md §2.1) ──────────────────────
 //
 // The app context is a versioned artefact, not a mutable setting: a run records the
 // version that produced it, so "the answer got worse / the bill went up" is

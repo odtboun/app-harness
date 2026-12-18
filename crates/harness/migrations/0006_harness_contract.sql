@@ -1,6 +1,6 @@
 -- 0006_harness_contract.sql — the harness ↔ runtime contract.
 --
--- See docs/HARNESS_RUNTIME_CONTRACT.md. Three things land here:
+-- See docs/SDK_HARNESS_CONTRACT.md. Three things land here:
 --
 --   1. `app_contexts` — the app's prompt/tools/playbooks as a versioned, immutable
 --      artefact, so a run can say which context produced it and a prompt edit is
