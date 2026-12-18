@@ -203,6 +203,14 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
     // estimate here, before the step submits anything to the vendor, using the same
     // `input.budget.max_cost_usd` the engine enforces between steps.
     let binding = resolve_binding(ctx.media.as_ref(), &app_cfg, &capability)?;
+    // BYOK pre-flight for media capabilities: no Fal key anywhere -> typed 422 before a step.
+    let media_key = crate::byok::fal_api_key(&ctx.pool, &ctx.cfg, &ctx.tenant).await?;
+    crate::workflows::ensure_media_key(&ctx.cfg, ctx.tenant.app_id, &media_key)?;
+    if let Some(reason) = binding.unavailable_with_key(&ctx.cfg, media_key.is_some()) {
+        return Err(AppError::model_unsupported(format!(
+            "capability '{capability}' cannot run: {reason}"
+        )));
+    }
     let estimate_micros = estimate_cost_micros(
         &binding,
         &invocation_for(prompt.clone(), &params, attachments.clone()),
@@ -362,27 +370,27 @@ async fn run_text(
         }
     }
 
+    // BYOK: the tenant's own key for the app's chosen text preset, decrypted for this
+    // request only. Absent means "use that provider's deployment key" — never another
+    // tenant's.
+    let (preset, api_key) =
+        crate::workflows::resolve_text_key(&ctx.pool, &ctx.cfg, &ctx.tenant, &app_cfg).await?;
+    crate::workflows::ensure_llm_key(&ctx.cfg, ctx.tenant.app_id, preset, &api_key)?;
     let model = params
         .get("model")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| ctx.cfg.llm.default_model.clone());
-
-    // BYOK: the tenant's own provider key, decrypted for this request only. Absent means
-    // "use the deployment's key" — never "use another tenant's".
-    let api_key = if ctx.cfg.master_key.trim().is_empty() {
-        None
-    } else {
-        crate::byok::get(&ctx.pool, &ctx.cfg, &ctx.tenant, "llm_api_key")
-            .await
-            .map_err(|e| AppError::Other(anyhow::anyhow!("app_secrets: {e}")))?
-            .map(crate::providers::llm::SecretString)
-    };
+        .unwrap_or_else(|| {
+            preset
+                .map(|p| p.default_model.clone())
+                .unwrap_or_else(|| ctx.cfg.llm.default_model.clone())
+        });
 
     let req = crate::providers::llm::LlmRequest {
         model: model.clone(),
+        provider: preset.map(|p| p.name.clone()),
         api_key,
         messages: Vec::new(),
         raw_messages: Some(raw),
@@ -489,7 +497,7 @@ async fn run_text(
                 });
                 let out = crate::providers::cache::complete(&io, req, sink)
                     .await
-                    .map_err(to_app_error)?;
+                    .map_err(crate::providers::media::llm_to_app_error)?;
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;
                 Ok::<_, AppError>(out)
             }
@@ -555,13 +563,16 @@ async fn invoke_step(
     app_cfg: &Value,
 ) -> Result<Value, AppError> {
     let binding = resolve_binding(io.media.as_ref(), app_cfg, capability)?;
+    let media_key = crate::byok::fal_api_key(&io.pool, &io.cfg, &io.tenant).await?;
+    crate::workflows::ensure_media_key(&io.cfg, io.tenant.app_id, &media_key)?;
     // A binding whose key vanished at runtime fails here with a typed error instead of a
     // provider 401 — and `GET /v1/models` says the same thing as `available: false`.
-    if let Some(reason) = binding.unavailable(&io.cfg) {
+    if let Some(reason) = binding.unavailable_with_key(&io.cfg, media_key.is_some()) {
         return Err(AppError::model_unsupported(format!(
             "capability '{capability}' cannot run: {reason}"
         )));
     }
+    let media = io.media.with_key(media_key);
 
     let invocation = {
         let mut attachments = attachments;
@@ -600,7 +611,7 @@ async fn invoke_step(
         let _ = tx.send((percent, message.to_string()));
     });
 
-    let result = io.media.invoke(&binding, invocation, progress).await;
+    let result = media.invoke(&binding, invocation, progress).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;
     let outcome = result.map_err(to_app_error)?;
 

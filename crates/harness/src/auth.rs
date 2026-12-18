@@ -89,6 +89,8 @@ impl FromRequestParts<AppState> for AuthUser {
             .app
             .parse()
             .map_err(|_| AppError::Unauthorized("bad app claim".into()))?;
+        // A disabled app answers 403 on every authenticated call, before any work.
+        require_app_enabled(state, app_id).await?;
         // key rotation bumps the epoch; any token minted before it is dead
         if let Some(current) = state.session_epoch(app_id).await {
             if claims.kep != current {
@@ -105,6 +107,23 @@ impl FromRequestParts<AppState> for AuthUser {
                 .map_err(|_| AppError::Unauthorized("bad user claim".into()))?,
             external_id: claims.ext,
         })
+    }
+}
+
+/// The operator's off-switch: a disabled app stays intact (keys, runs, artifacts) but
+/// every customer-facing path refuses with a typed 403 `app_disabled`.
+pub async fn require_app_enabled(state: &AppState, app_id: Uuid) -> Result<(), AppError> {
+    let row: Option<Option<chrono::DateTime<chrono::Utc>>> =
+        sqlx::query_scalar("select disabled_at from apps where id = $1")
+            .bind(app_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    match row {
+        None => Err(AppError::NotFound("app not found".into())),
+        Some(Some(_)) => Err(AppError::AppDisabled(
+            "app_disabled: this app is disabled; contact the operator".into(),
+        )),
+        Some(None) => Ok(()),
     }
 }
 
@@ -130,13 +149,17 @@ pub async fn require_app_secret(
         .get("x-secret-key")
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| AppError::Unauthorized("missing x-secret-key".into()))?;
-    let hash: Option<String> = sqlx::query_scalar("select secret_key_hash from apps where id = $1")
-        .bind(app_id)
-        .fetch_optional(&state.pool)
-        .await?;
-    match hash {
-        Some(stored) if stored == hash_secret(key) => Ok(()),
-        Some(_) => Err(AppError::Forbidden("secret key does not match app".into())),
+    let row: Option<(String, Option<chrono::DateTime<chrono::Utc>>)> =
+        sqlx::query_as("select secret_key_hash, disabled_at from apps where id = $1")
+            .bind(app_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    match row {
+        Some((_, Some(_))) => Err(AppError::AppDisabled(
+            "app_disabled: this app is disabled; contact the operator".into(),
+        )),
+        Some((stored, None)) if stored == hash_secret(key) => Ok(()),
+        Some((_, None)) => Err(AppError::Forbidden("secret key does not match app".into())),
         None => Err(AppError::NotFound("app not found".into())),
     }
 }
@@ -150,6 +173,27 @@ pub fn require_bootstrap_admin(cfg: &Config, headers: &HeaderMap) -> Result<(), 
         return Err(AppError::Unauthorized("bad admin key".into()));
     }
     Ok(())
+}
+
+/// True when the request carries the bootstrap admin key (`x-admin-key`).
+pub fn is_bootstrap_admin(cfg: &Config, headers: &HeaderMap) -> bool {
+    require_bootstrap_admin(cfg, headers).is_ok()
+}
+
+/// Accepts either the deployment's bootstrap admin key (operator access) or this app's own
+/// `x-secret-key`. Returns `true` when the caller is the operator. The operator path exists
+/// so the hosted control plane can read runs and change plan limits without holding a
+/// customer's secret key.
+pub async fn authorize_app_operator(
+    state: &AppState,
+    app_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<bool, AppError> {
+    if is_bootstrap_admin(&state.cfg, headers) {
+        return Ok(true);
+    }
+    require_app_secret(state, app_id, headers).await?;
+    Ok(false)
 }
 
 /// HMAC-signed artifact URLs so a React Native <Image> can load bytes without headers.

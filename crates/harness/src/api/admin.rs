@@ -5,7 +5,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::auth::{generate_key, hash_secret, require_app_secret, require_bootstrap_admin};
+use crate::auth::{
+    authorize_app_operator, generate_key, hash_secret, require_app_secret, require_bootstrap_admin,
+};
 use crate::db::{self, Tenant};
 use crate::providers::binding::ModelBinding;
 use crate::state::AppState;
@@ -49,13 +51,88 @@ pub async fn delete_app(
     sqlx::query("set local harness.erasure = 'on'")
         .execute(&mut *tx)
         .await?;
+    let keys: Vec<String> =
+        sqlx::query_scalar("select storage_key from artifacts where app_id = $1")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
     sqlx::query("delete from apps where id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    tracing::warn!(app = %id, slug = %slug, "app deleted by admin");
-    Ok(Json(json!({ "deleted": true, "id": id, "slug": slug })))
+    // Erasure includes the bytes: DB rows are gone, now remove every stored object.
+    // A blob delete failure is logged and counted (never silently claimed as deleted);
+    // blobs are keyed by app id so a retry or orphan sweep can find leftovers.
+    let mut blobs_deleted = 0usize;
+    let mut blob_errors = 0usize;
+    for key in &keys {
+        match state.blobs.delete(key).await {
+            Ok(()) => blobs_deleted += 1,
+            Err(err) => {
+                blob_errors += 1;
+                tracing::warn!(app = %id, key = %key, error = %err, "artifact blob delete failed during app erase");
+            }
+        }
+    }
+    tracing::warn!(app = %id, slug = %slug, artifacts = keys.len(), blobs_deleted, blob_errors, "app deleted by admin");
+    Ok(Json(json!({
+        "deleted": true,
+        "id": id,
+        "slug": slug,
+        "blobs_deleted": blobs_deleted,
+        "blob_errors": blob_errors,
+    })))
+}
+
+/// `POST /v1/admin/apps/{id}/disable` — operator off-switch. The app and its data stay
+/// intact; every customer path answers 403 `app_disabled` until `.../enable`.
+/// Bumps `session_epoch` so re-enabling does not resurrect old session tokens.
+pub async fn disable_app(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    require_bootstrap_admin(&state.cfg, &headers)?;
+    let row: Option<(chrono::DateTime<chrono::Utc>, i32)> = sqlx::query_as(
+        "update apps set disabled_at = coalesce(disabled_at, now()),
+            session_epoch = session_epoch + 1
+         where id = $1
+         returning disabled_at, session_epoch",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((disabled_at, epoch)) = row else {
+        return Err(AppError::NotFound("app not found".into()));
+    };
+    state.bump_session_epoch(id, epoch).await;
+    tracing::warn!(app = %id, "app disabled by admin");
+    Ok(Json(
+        json!({ "disabled": true, "id": id, "disabled_at": disabled_at }),
+    ))
+}
+
+/// `POST /v1/admin/apps/{id}/enable` — lifts the off-switch; keys/data untouched.
+pub async fn enable_app(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    require_bootstrap_admin(&state.cfg, &headers)?;
+    let row: Option<Option<chrono::DateTime<chrono::Utc>>> = sqlx::query_scalar(
+        "update apps set disabled_at = null where id = $1 returning disabled_at",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(disabled_at) = row else {
+        return Err(AppError::NotFound("app not found".into()));
+    };
+    tracing::warn!(app = %id, "app enabled by admin");
+    Ok(Json(
+        json!({ "disabled": false, "id": id, "disabled_at": disabled_at }),
+    ))
 }
 
 pub async fn create_app(
@@ -65,8 +142,9 @@ pub async fn create_app(
 ) -> Result<Json<Value>, AppError> {
     require_bootstrap_admin(&state.cfg, &headers)?;
     validate_config_models(&state, None, &body.config).await?;
-    let publishable = generate_key("pk_test_");
-    let secret = generate_key("sk_test_");
+    let (pk_prefix, sk_prefix) = state.cfg.key_prefixes();
+    let publishable = generate_key(pk_prefix);
+    let secret = generate_key(sk_prefix);
     let prefix = secret.chars().take(12).collect::<String>();
 
     let id: Uuid = sqlx::query_scalar(
@@ -139,7 +217,7 @@ pub async fn get_app(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    require_app_secret(&state, id, &headers).await?;
+    authorize_app_operator(&state, id, &headers).await?;
     let app: Option<Value> = sqlx::query_scalar(
         "select jsonb_build_object('id', id, 'name', name, 'slug', slug,
             'publishable_key', publishable_key, 'secret_key_prefix', secret_key_prefix,
@@ -167,8 +245,17 @@ pub async fn patch_app(
     Path(id): Path<Uuid>,
     Json(body): Json<PatchApp>,
 ) -> Result<Json<Value>, AppError> {
-    require_app_secret(&state, id, &headers).await?;
+    let is_operator = authorize_app_operator(&state, id, &headers).await?;
     if let Some(config) = body.config.as_ref() {
+        if !is_operator {
+            if let Some(obj) = config.as_object() {
+                if obj.contains_key("plan") || obj.contains_key("limits") {
+                    return Err(AppError::Forbidden(
+                        "plan and limits can only be changed by the deployment operator (x-admin-key)".into(),
+                    ));
+                }
+            }
+        }
         validate_config_models(&state, Some(id), config).await?;
     }
     let touched = body
@@ -257,9 +344,10 @@ pub async fn rotate_keys(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    require_app_secret(&state, id, &headers).await?;
-    let publishable = generate_key("pk_test_");
-    let secret = generate_key("sk_test_");
+    authorize_app_operator(&state, id, &headers).await?;
+    let (pk_prefix, sk_prefix) = state.cfg.key_prefixes();
+    let publishable = generate_key(pk_prefix);
+    let secret = generate_key(sk_prefix);
     let prefix = secret.chars().take(12).collect::<String>();
     let epoch: i32 = sqlx::query_scalar(
         "update apps
@@ -301,7 +389,7 @@ pub async fn overview(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    require_app_secret(&state, id, &headers).await?;
+    authorize_app_operator(&state, id, &headers).await?;
     let tenant = Tenant::app(id);
 
     let mut tx = db::begin(&state.pool, &tenant).await?;
@@ -380,7 +468,7 @@ pub async fn runs(
     Path(id): Path<Uuid>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, AppError> {
-    require_app_secret(&state, id, &headers).await?;
+    authorize_app_operator(&state, id, &headers).await?;
     let limit: i64 = q
         .get("limit")
         .and_then(|v| v.parse().ok())
@@ -419,7 +507,7 @@ pub async fn ledger(
     Path(id): Path<Uuid>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, AppError> {
-    require_app_secret(&state, id, &headers).await?;
+    authorize_app_operator(&state, id, &headers).await?;
     let limit: i64 = q
         .get("limit")
         .and_then(|v| v.parse().ok())
@@ -547,7 +635,7 @@ pub async fn signals(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    require_app_secret(&state, id, &headers).await?;
+    authorize_app_operator(&state, id, &headers).await?;
     let mut tx = db::begin(&state.pool, &Tenant::app(id)).await?;
     let rows: Vec<Value> = sqlx::query_scalar(
         "select jsonb_build_object('id', id, 'name', name, 'dedup_key', dedup_key,
@@ -588,7 +676,7 @@ pub async fn replay_run(
     Path((app_id, run_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<ReplayRun>,
 ) -> Result<Json<Value>, AppError> {
-    require_app_secret(&state, app_id, &headers).await?;
+    authorize_app_operator(&state, app_id, &headers).await?;
     let tenant = Tenant::app(app_id);
     let mut tx = db::begin(&state.pool, &tenant).await?;
     let src: Option<RunSource> = sqlx::query_as(
@@ -696,7 +784,7 @@ pub async fn run_events(
     Path((app_id, run_id)): Path<(Uuid, Uuid)>,
     axum::extract::Query(q): axum::extract::Query<AdminEventsQuery>,
 ) -> Result<Json<Value>, AppError> {
-    require_app_secret(&state, app_id, &headers).await?;
+    authorize_app_operator(&state, app_id, &headers).await?;
     let tenant = Tenant::app(app_id);
     let mut tx = db::begin(&state.pool, &tenant).await?;
     let status: Option<String> =
@@ -936,5 +1024,84 @@ pub async fn get_context(
         "created_at": created_at,
         "spec": spec,
         "packed": prefix,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct PruneArtifactsRequest {
+    /// Delete artifacts older than this many days (1..=3650).
+    pub older_than_days: i64,
+    /// Report what would be removed without deleting rows or blobs.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// `POST /v1/admin/apps/{id}/prune-artifacts` — operator retention for media storage
+/// (plans cap stored bytes; old generated files otherwise fill the quota forever).
+/// Rows and their blobs go together; usage_records (billing history) stay intact.
+pub async fn prune_artifacts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PruneArtifactsRequest>,
+) -> Result<Json<Value>, AppError> {
+    require_bootstrap_admin(&state.cfg, &headers)?;
+    if !(1..=3650).contains(&body.older_than_days) {
+        return Err(AppError::BadRequest(
+            "older_than_days must be between 1 and 3650".into(),
+        ));
+    }
+    let exists: Option<Uuid> = sqlx::query_scalar("select id from apps where id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound("app not found".into()));
+    }
+    let mut tx = crate::db::begin(&state.pool, &Tenant::app(id)).await?;
+    let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
+        "select id, storage_key, size from artifacts
+          where app_id = $1 and created_at < now() - make_interval(days => $2)
+          order by created_at asc",
+    )
+    .bind(id)
+    .bind(body.older_than_days as i32)
+    .fetch_all(&mut *tx)
+    .await?;
+    let bytes: i64 = rows.iter().map(|row| row.2).sum();
+    if body.dry_run {
+        tx.commit().await?;
+        return Ok(Json(json!({
+            "dry_run": true,
+            "app_id": id,
+            "older_than_days": body.older_than_days,
+            "artifacts": rows.len(),
+            "bytes": bytes,
+        })));
+    }
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+    sqlx::query("delete from artifacts where app_id = $1 and id = any($2)")
+        .bind(id)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let mut blobs_deleted = 0usize;
+    let mut blob_errors = 0usize;
+    for (artifact_id, key, _) in &rows {
+        match state.blobs.delete(key).await {
+            Ok(()) => blobs_deleted += 1,
+            Err(err) => {
+                blob_errors += 1;
+                tracing::warn!(app = %id, artifact = %artifact_id, key = %key, error = %err, "prune blob delete failed");
+            }
+        }
+    }
+    tracing::warn!(app = %id, artifacts = rows.len(), bytes, blobs_deleted, blob_errors, "artifacts pruned");
+    Ok(Json(json!({
+        "pruned": rows.len(),
+        "bytes": bytes,
+        "blobs_deleted": blobs_deleted,
+        "blob_errors": blob_errors,
     })))
 }

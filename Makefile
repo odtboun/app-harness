@@ -98,6 +98,26 @@ e2e-openai:
 e2e-partner:
 	@node e2e/partner.mjs
 
+# plan ceilings: runs_per_month, storage_bytes, artifact delete, limits guard, operator read
+e2e-cloud:
+	@node e2e/cloud.mjs
+
+# BYOK with the real provider shape: spurious harness with LLM_PROVIDER=openrouter, no deployment key
+e2e-byok-live:
+	@node e2e/byok_live.mjs
+
+# BYOK media with the real provider shape: spurious harness with MEDIA_PROVIDER=fal, no deployment key
+e2e-media-live:
+	@node e2e/media_live.mjs
+
+# OpenAI-compatible provider routing: default OpenRouter preset, Fal relay preset, LLM_EXTRA_PROVIDERS
+e2e-fal-text-live:
+	@node e2e/fal_text_live.mjs
+
+# operator lifecycle: disable/enable, artifact prune, erase app + blobs
+e2e-lifecycle:
+	@node e2e/lifecycle.mjs
+
 # the server-rendered operator UI (item 3)
 e2e-ui:
 	@node e2e/ui.mjs

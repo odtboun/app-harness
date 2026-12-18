@@ -146,6 +146,17 @@ pub async fn create(
             .await?;
     let (app_cfg, config_version) = app_row.unwrap_or_else(|| (json!({}), 1));
 
+    // BYOK pre-flight for the workflows that call a text provider: refuse before a run is
+    // queued when the app has no key and the deployment has none either.
+    if matches!(
+        body.workflow.as_str(),
+        "chat" | "studio_job" | "subscription_audit"
+    ) {
+        let (preset, key) =
+            crate::workflows::resolve_text_key(&state.pool, &state.cfg, &tenant, &app_cfg).await?;
+        crate::workflows::ensure_llm_key(&state.cfg, tenant.app_id, preset, &key)?;
+    }
+
     // ── media: resolve, ownership-check, and fail closed before queueing ─────
     // `attachment::resolve` runs inside a scoped transaction and asks for exactly the
     // ids the client named: an unknown or foreign id is a 404 rather than an empty list
@@ -166,6 +177,27 @@ pub async fn create(
         &app_cfg,
         state.media.capabilities().video_understanding,
     )?;
+    // BYOK pre-flight for media: refuse before queueing when this run will need the media
+    // provider and no Fal key exists (neither the app's nor the deployment's).
+    let audio_is_native = app_cfg
+        .pointer("/media/audio_input")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let has_video = attachments.iter().any(|a| a.is_video());
+    let has_audio = attachments.iter().any(|a| a.is_audio());
+    let needs_media = body.workflow == "studio_job"
+        || (body.workflow == "chat"
+            && (body.voice || has_video || (has_audio && !audio_is_native)))
+        || (body.workflow == "model_call"
+            && input
+                .get("capability")
+                .and_then(|v| v.as_str())
+                .map(|c| c != "chat")
+                .unwrap_or(false));
+    if needs_media {
+        let key = crate::byok::fal_api_key(&state.pool, &state.cfg, &tenant).await?;
+        crate::workflows::ensure_media_key(&state.cfg, tenant.app_id, &key)?;
+    }
     // `model_call` through this route still has to name a capability the deployment runs,
     // with an attachment its modality accepts — a typed 4xx, not a run that dies at step 1.
     if body.workflow == "model_call" {
@@ -390,6 +422,39 @@ pub(crate) async fn enforce_quota(
         if count >= app_daily_limit {
             return Err(AppError::QuotaExceeded(format!(
                 "quota_exceeded: this app has used its {app_daily_limit} runs for today"
+            )));
+        }
+    }
+
+    // Runs-per-month is a plan allowance (the hosted plans sell a fixed number of runs a
+    // month), separate from spend: counted from the runs table so it needs no usage row.
+    let monthly_runs_limit = app_cfg
+        .pointer("/limits/runs_per_month")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    if monthly_runs_limit > 0 {
+        let app_scope = Tenant::app(tenant.app_id);
+        let mut tx = db::begin(&state.pool, &app_scope).await?;
+        let count: i64 = sqlx::query_scalar(
+            "select count(*) from runs where app_id = $1 and created_at >= date_trunc('month', now())",
+        )
+        .bind(tenant.app_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if count >= monthly_runs_limit {
+            let _ = crate::signals::insert_event(
+                &state.pool,
+                tenant,
+                None,
+                "quota_exceeded",
+                &format!("quota:month-runs:{}", tenant.app_id),
+                json!({ "limit": monthly_runs_limit, "used": count, "window": "month" }),
+                "server",
+            )
+            .await;
+            return Err(AppError::MonthlyRunsExceeded(format!(
+                "monthly limit of {monthly_runs_limit} runs reached"
             )));
         }
     }

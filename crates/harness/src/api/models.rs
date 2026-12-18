@@ -10,7 +10,7 @@
 //! HTTP response is a 202 and a `stream_url`; the answer arrives on the run.
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -33,15 +33,72 @@ pub fn app_bindings(state: &AppState, app_cfg: &Value) -> Vec<ModelBinding> {
 /// `available: false` plus a `reason` is how a deployment stays up when one vendor's key is
 /// missing: you can always ask what the deployment can do. The reason names the **env var**,
 /// never its value — this route must never leak a credential.
-pub async fn list(State(state): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {
-    let app_cfg = crate::workflows::app_config_for(&state.pool, user.app_id).await;
+pub async fn list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AppError> {
+    let app_id = app_from_headers(&state, &headers).await?;
+    let app_cfg = crate::workflows::app_config_for(&state.pool, app_id).await;
+    // A text preset's key lives under its own secret name (`llm_api_key`, `fal_api_key`…).
+    let key = match crate::workflows::llm_preset_for(&state.cfg, &app_cfg) {
+        Some(preset) => {
+            crate::byok::api_key(
+                &state.pool,
+                &state.cfg,
+                &Tenant::app(app_id),
+                &preset.key_secret,
+            )
+            .await?
+        }
+        None => None,
+    };
+    let media_key = crate::byok::fal_api_key(&state.pool, &state.cfg, &Tenant::app(app_id)).await?;
     // One body, two shapes: OpenAI's `{object, data}` for `/v1/chat/completions` clients,
     // and the original `models` array untouched for everything already reading it.
     Ok(Json(crate::api::openai::models_payload(
         &state,
         &app_cfg,
         &app_bindings(&state, &app_cfg),
+        key.is_some(),
+        media_key.is_some(),
     )))
+}
+
+/// `GET /v1/models` is read-only, so it accepts either credential: a session JWT (what the
+/// App SDK sends) or the app's secret key as `Authorization: Bearer sk_…` / `x-secret-key`
+/// — which is what an OpenAI-compatible client sends when it lists models.
+async fn app_from_headers(state: &AppState, headers: &HeaderMap) -> Result<Uuid, AppError> {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if let Some(token) = bearer {
+        if let Ok(claims) = crate::auth::decode_token(&state.cfg, token) {
+            if let Ok(id) = claims.app.parse::<Uuid>() {
+                crate::auth::require_app_enabled(state, id).await?;
+                return Ok(id);
+            }
+        }
+    }
+    let secret = headers
+        .get("x-secret-key")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| bearer.filter(|t| t.starts_with("sk_")));
+    if let Some(secret) = secret {
+        let id: Option<Uuid> = sqlx::query_scalar("select id from apps where secret_key_hash = $1")
+            .bind(crate::auth::hash_secret(secret))
+            .fetch_optional(&state.pool)
+            .await?;
+        if let Some(id) = id {
+            crate::auth::require_app_enabled(state, id).await?;
+            return Ok(id);
+        }
+    }
+    Err(AppError::Unauthorized(
+        "missing or invalid credentials (send a session bearer token or the app secret key)".into(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -74,25 +131,38 @@ pub async fn invoke(
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     let capability = capability.trim().to_ascii_lowercase();
     let app_cfg = crate::workflows::app_config_for(&state.pool, user.app_id).await;
-    let table = app_bindings(&state, &app_cfg);
-    let binding = table
-        .iter()
-        .find(|binding| binding.capability == capability)
-        .cloned()
-        .ok_or_else(|| {
-            AppError::model_unsupported(format!(
-                "capability '{capability}' is not available on this deployment; GET /v1/models \
-                 lists {} configured",
-                table.len()
-            ))
-        })?;
-    if let Some(reason) = binding.unavailable(&state.cfg) {
-        return Err(AppError::model_unsupported(format!(
-            "capability '{capability}' is not available: {reason}"
-        )));
-    }
-
     let tenant = Tenant::user(user.app_id, user.user_id);
+    let text_preset = crate::workflows::llm_preset_for(&state.cfg, &app_cfg);
+    // `chat` runs on the text provider (BYOK key or deployment key), not on a media binding,
+    // so it has no binding row to look up; every other capability must resolve one.
+    let binding = if capability == "chat" {
+        let (preset, key) =
+            crate::workflows::resolve_text_key(&state.pool, &state.cfg, &tenant, &app_cfg).await?;
+        crate::workflows::ensure_llm_key(&state.cfg, user.app_id, preset, &key)?;
+        None
+    } else {
+        let table = app_bindings(&state, &app_cfg);
+        let binding = table
+            .iter()
+            .find(|binding| binding.capability == capability)
+            .cloned()
+            .ok_or_else(|| {
+                AppError::model_unsupported(format!(
+                    "capability '{capability}' is not available on this deployment; GET /v1/models \
+                     lists {} configured",
+                    table.len()
+                ))
+            })?;
+        let media_key =
+            crate::byok::fal_api_key(&state.pool, &state.cfg, &Tenant::app(user.app_id)).await?;
+        crate::workflows::ensure_media_key(&state.cfg, user.app_id, &media_key)?;
+        if let Some(reason) = binding.unavailable_with_key(&state.cfg, media_key.is_some()) {
+            return Err(AppError::model_unsupported(format!(
+                "capability '{capability}' is not available: {reason}"
+            )));
+        }
+        Some(binding)
+    };
     let attachments = crate::attachment::resolve(
         &state.pool,
         &tenant,
@@ -112,13 +182,32 @@ pub async fn invoke(
         .filter(|text| !text.is_empty());
     model_call::check_request(&capability, prompt, &attachments)?;
 
-    let mut input = json!({
-        "capability": binding.capability,
-        // Recorded on the run so "which model answered" is answerable from the journal,
-        // even after the app's binding changes.
-        "provider": binding.provider_or(state.media.provider_name()),
-        "model": binding.model,
-    });
+    let mut input = match &binding {
+        Some(binding) => json!({
+            "capability": binding.capability,
+            // Recorded on the run so "which model answered" is answerable from the journal,
+            // even after the app's binding changes.
+            "provider": binding.provider_or(state.media.provider_name()),
+            "model": binding.model,
+        }),
+        None => {
+            let default_model = text_preset
+                .map(|p| p.default_model.clone())
+                .unwrap_or_else(|| state.cfg.llm.default_model.clone());
+            let provider = text_preset
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| state.cfg.llm.provider.clone());
+            json!({
+                "capability": "chat",
+                "provider": provider,
+                "model": body
+                    .params
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&default_model),
+            })
+        }
+    };
     if let Some(prompt) = prompt {
         input["input"] = json!(prompt);
     }

@@ -4,6 +4,19 @@ use uuid::Uuid;
 
 use crate::auth::{generate_key, hash_secret};
 
+/// Matches `Config::key_prefixes` (seed is called before/without a full config in tests).
+fn key_prefixes() -> (&'static str, &'static str) {
+    match std::env::var("HARNESS_KEY_MODE")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "live" | "production" => ("pk_live_", "sk_live_"),
+        _ => ("pk_test_", "sk_test_"),
+    }
+}
+
 pub struct SeededApp {
     pub id: Uuid,
     pub name: String,
@@ -61,7 +74,8 @@ pub async fn seed(pool: &PgPool, reset: bool) -> anyhow::Result<Vec<SeededApp>> 
                 .await?;
 
         if let Some((id, publishable_key)) = existing {
-            let secret = generate_key("sk_test_");
+            let (_pk_prefix, sk_prefix) = key_prefixes();
+            let secret = generate_key(sk_prefix);
             let prefix = secret.chars().take(12).collect::<String>();
             sqlx::query("update apps set secret_key_hash=$2, secret_key_prefix=$3 where id=$1")
                 .bind(id)
@@ -79,8 +93,9 @@ pub async fn seed(pool: &PgPool, reset: bool) -> anyhow::Result<Vec<SeededApp>> 
             continue;
         }
 
-        let publishable = generate_key("pk_test_");
-        let secret = generate_key("sk_test_");
+        let (pk_prefix, sk_prefix) = key_prefixes();
+        let publishable = generate_key(pk_prefix);
+        let secret = generate_key(sk_prefix);
         let prefix = secret.chars().take(12).collect::<String>();
         let id: Uuid = sqlx::query_scalar(
             "insert into apps (name, slug, publishable_key, secret_key_hash, secret_key_prefix, config)

@@ -414,6 +414,15 @@ impl ModelBinding {
         }
     }
 
+    /// Availability when the app may hold its own provider key: a missing-credential
+    /// reason is satisfied by an app-level key (BYOK); every other reason still applies.
+    pub fn unavailable_with_key(&self, cfg: &Config, app_has_key: bool) -> Option<String> {
+        match self.unavailable(cfg) {
+            Some(reason) if app_has_key && reason.starts_with("credential") => None,
+            other => other,
+        }
+    }
+
     /// Strict at save (`MODEL_BINDINGS.md` §6): a binding that cannot be executed is
     /// rejected here, with a message a caller can act on, instead of becoming a run that
     /// dies at its first step.
@@ -529,11 +538,13 @@ impl ModelBinding {
                 auth_scheme: default_auth_scheme(),
                 // A still reference is image-to-video, a clip reference is video-to-video
                 // (Kling / Wan / LTX-2 all take `{prompt, video_url}`).
+                // `duration` is deliberately not sent by default: current models disagree
+                // on the field (and some like Wan have none). Models that need it are a
+                // `MEDIA_BINDINGS` override away, without a rebuild.
                 fields: FieldMap {
                     prompt: Some("prompt".into()),
                     video_url: Some("video_url".into()),
                     image_url: Some("image_url".into()),
-                    duration: Some("duration".into()),
                     aspect: Some("aspect_ratio".into()),
                     ..Default::default()
                 },
@@ -578,10 +589,7 @@ impl ModelBinding {
                 auth_scheme: default_auth_scheme(),
                 fields: FieldMap {
                     audio_url: Some("audio_url".into()),
-                    extras: Map::from_iter([
-                        ("task".to_string(), json!("transcribe")),
-                        ("diarize".to_string(), json!(false)),
-                    ]),
+                    extras: Map::from_iter([("task".to_string(), json!("transcribe"))]),
                     ..Default::default()
                 },
                 result_paths: vec!["text".into(), "transcription".into()],
@@ -602,7 +610,9 @@ impl ModelBinding {
                 auth_scheme: default_auth_scheme(),
                 fields: FieldMap {
                     prompt: Some("text".into()),
-                    extras: Map::from_iter([("output_format".to_string(), json!("wav"))]),
+                    // MiniMax Speech `OutputFormatEnum` is url|hex (default hex). `url`
+                    // returns the audio file the runtime downloads and stores.
+                    extras: Map::from_iter([("output_format".to_string(), json!("url"))]),
                     ..Default::default()
                 },
                 result_paths: vec!["audio.url".into(), "audio_url".into()],
@@ -842,7 +852,9 @@ mod tests {
         });
         assert_eq!(v2v["video_url"], "https://rt.example/clip.mp4");
         assert!(v2v.get("image_url").is_none());
-        assert_eq!(v2v["duration"], 4);
+        // `duration` is not sent by default: model schemas disagree (Wan has no duration
+        // field at all). A binding override can add it back for models that require it.
+        assert!(v2v.get("duration").is_none());
         assert_eq!(v2v["aspect_ratio"], "16:9");
         assert_eq!(
             binding.result(&json!({ "video": { "url": "https://cdn/x.mp4" } })),

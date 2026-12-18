@@ -12,6 +12,10 @@ pub struct Config {
     pub public_base_url: String,
     pub jwt_secret: String,
     pub admin_key: String,
+    /// `test` (default) or `live` — selects the `pk_test_`/`sk_test_` vs `pk_live_`/`sk_live_`
+    /// prefixes on newly minted app keys. Key hashes are prefix-agnostic, so flipping this
+    /// only affects keys created afterwards.
+    pub key_mode: String,
     pub artifact_signing_secret: String,
     pub worker_concurrency: usize,
     /// Edge rate limit per caller, requests/second (0 disables). A guard against a
@@ -45,9 +49,37 @@ pub struct Config {
     pub data_dir: String,
 }
 
+/// One OpenAI-compatible text provider preset this deployment can route an app to.
+///
+/// Apps pick a preset with `config.llm.provider` (for example `openrouter` or `fal`),
+/// store that provider's key under `key_secret` (`llm_api_key`, `fal_api_key`, …), and
+/// unfilled fields fall back to the deployment default. Presets are deployment config,
+/// never client-supplied URLs, so an app cannot point the runtime at an arbitrary host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LlmPreset {
+    /// Preset name: what `config.llm.provider` picks and what `/v1/models` reports.
+    pub name: String,
+    /// Base URL up to (excluding) `/chat/completions`.
+    pub base_url: String,
+    /// Header that carries the provider key (`Authorization`).
+    pub auth_header: String,
+    /// Prefix before the key: `Bearer` (OpenRouter, OpenAI, Groq) or `Key` (Fal relay).
+    pub auth_scheme: String,
+    /// `app_secrets` name that holds the app's key for this preset
+    /// (`llm_api_key` for OpenRouter, `fal_api_key` for the Fal OpenRouter relay).
+    pub key_secret: String,
+    /// Default and cheap model ids when the app does not override `models.default`.
+    pub default_model: String,
+    pub cheap_model: String,
+    /// Second model tried once when the first fails before streaming.
+    pub fallback_model: Option<String>,
+    /// Deployment-level fallback key (env); empty under strict BYOK.
+    pub api_key: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct LlmConfig {
-    pub provider: String, // mock | openrouter
+    pub provider: String, // mock | openrouter | any OpenAI-compatible preset name
     pub api_key: String,
     pub base_url: String,
     pub default_model: String,
@@ -59,6 +91,8 @@ pub struct LlmConfig {
     /// Consecutive failures that open the breaker; 0 disables it.
     pub breaker_failures: u32,
     pub breaker_cooldown_secs: u64,
+    /// Provider presets; the first entry is the deployment default. Never empty.
+    pub presets: Vec<LlmPreset>,
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +163,119 @@ impl Config {
     pub fn from_env() -> Self {
         let llm_provider = var("LLM_PROVIDER", "mock");
         let media_provider = var("MEDIA_PROVIDER", "mock");
+        let llm_api_key = var("OPENROUTER_API_KEY", "");
+        let llm_base_url = var("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1");
+        let llm_default_model = var("LLM_MODEL", "anthropic/claude-3.5-haiku");
+        let llm_cheap_model = var("LLM_CHEAP_MODEL", "meta-llama/llama-3.1-8b-instruct");
+        let llm_fallback_model = match var("LLM_FALLBACK_MODEL", "") {
+            v if v.trim().is_empty() => None,
+            v => Some(v),
+        };
+        // The default preset is built from the deployment's existing LLM_* settings, so
+        // `LLM_PROVIDER=openrouter` (or `openai` with a custom base URL) keeps working.
+        let mut llm_presets = vec![LlmPreset {
+            name: if llm_provider == "mock" {
+                "openrouter".into()
+            } else {
+                llm_provider.clone()
+            },
+            base_url: llm_base_url.clone(),
+            auth_header: var("LLM_AUTH_HEADER", "Authorization"),
+            auth_scheme: var("LLM_AUTH_SCHEME", "Bearer"),
+            key_secret: var("LLM_KEY_SECRET", "llm_api_key"),
+            default_model: llm_default_model.clone(),
+            cheap_model: llm_cheap_model.clone(),
+            fallback_model: llm_fallback_model.clone(),
+            api_key: llm_api_key.clone(),
+        }];
+        // Fal's OpenAI-compatible OpenRouter relay: one Fal key covers text and media.
+        // Billing is Fal's; the key is the app's `fal_api_key` (the same secret as media).
+        if !llm_presets.iter().any(|p| p.name == "fal") {
+            let fal_text_model = var("FAL_TEXT_MODEL", "google/gemini-2.5-flash-lite");
+            llm_presets.push(LlmPreset {
+                name: "fal".into(),
+                base_url: var(
+                    "FAL_TEXT_BASE_URL",
+                    "https://fal.run/openrouter/router/openai/v1",
+                ),
+                auth_header: "Authorization".into(),
+                auth_scheme: "Key".into(),
+                key_secret: "fal_api_key".into(),
+                default_model: fal_text_model.clone(),
+                cheap_model: var("FAL_TEXT_CHEAP_MODEL", &fal_text_model),
+                fallback_model: None,
+                api_key: var("FAL_KEY", ""),
+            });
+        }
+        // Any other OpenAI-compatible API as a JSON array, e.g.
+        // [{"name":"groq","base_url":"https://api.groq.com/openai/v1","auth_scheme":"Bearer",
+        //   "key_secret":"groq_api_key","default_model":"llama-3.3-70b-versatile"}]
+        if let Ok(raw) = env::var("LLM_EXTRA_PROVIDERS") {
+            if let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+                for item in items {
+                    let Some(name) = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    else {
+                        continue;
+                    };
+                    let Some(base_url) = item
+                        .get("base_url")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    else {
+                        continue;
+                    };
+                    if llm_presets.iter().any(|p| p.name == name) {
+                        continue;
+                    }
+                    let default_model = item
+                        .get("default_model")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&llm_default_model)
+                        .to_string();
+                    let cheap_model = item
+                        .get("cheap_model")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| default_model.clone());
+                    let key_secret = item
+                        .get("key_secret")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("{name}_api_key"));
+                    llm_presets.push(LlmPreset {
+                        name: name.to_string(),
+                        base_url: base_url.to_string(),
+                        auth_header: item
+                            .get("auth_header")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Authorization")
+                            .to_string(),
+                        auth_scheme: item
+                            .get("auth_scheme")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Bearer")
+                            .to_string(),
+                        key_secret,
+                        default_model,
+                        cheap_model,
+                        fallback_model: item
+                            .get("fallback_model")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                        api_key: item
+                            .get("api_key")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    });
+                }
+            }
+        }
         let s3_endpoint = env::var("S3_ENDPOINT").ok().filter(|v| !v.is_empty());
         let s3_public_endpoint = env::var("S3_PUBLIC_ENDPOINT")
             .ok()
@@ -141,6 +288,14 @@ impl Config {
             public_base_url: var("PUBLIC_BASE_URL", "http://localhost:8080"),
             jwt_secret: var("JWT_SECRET", "dev-only-jwt-secret-change-me"),
             admin_key: var("ADMIN_KEY", "agnt_admin_dev_key"),
+            key_mode: match var("HARNESS_KEY_MODE", "test")
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "live" | "production" => "live".to_string(),
+                _ => "test".to_string(),
+            },
             artifact_signing_secret: var("ARTIFACT_SIGNING_SECRET", "dev-only-artifact-secret"),
             worker_concurrency: var("WORKER_CONCURRENCY", "4").parse().unwrap_or(4),
             rate_limit_rps: var("RATE_LIMIT_RPS", "100").parse().unwrap_or(100),
@@ -159,22 +314,20 @@ impl Config {
             worker_id: var("WORKER_ID", &format!("worker-{}", std::process::id())),
             llm: LlmConfig {
                 provider: llm_provider,
-                api_key: var("OPENROUTER_API_KEY", ""),
-                base_url: var("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
-                default_model: var("LLM_MODEL", "anthropic/claude-3.5-haiku"),
-                cheap_model: var("LLM_CHEAP_MODEL", "meta-llama/llama-3.1-8b-instruct"),
+                api_key: llm_api_key,
+                base_url: llm_base_url,
+                default_model: llm_default_model,
+                cheap_model: llm_cheap_model,
                 price_in_micros_per_mtok: var("LLM_PRICE_IN_MICROS_PER_MTOK", "250000")
                     .parse()
                     .unwrap_or(250_000),
                 price_out_micros_per_mtok: var("LLM_PRICE_OUT_MICROS_PER_MTOK", "1250000")
                     .parse()
                     .unwrap_or(1_250_000),
-                fallback_model: match var("LLM_FALLBACK_MODEL", "") {
-                    v if v.trim().is_empty() => None,
-                    v => Some(v),
-                },
+                fallback_model: llm_fallback_model,
                 breaker_failures: var("LLM_BREAKER_FAILURES", "5").parse().unwrap_or(5),
                 breaker_cooldown_secs: var("LLM_BREAKER_COOLDOWN_SECS", "30").parse().unwrap_or(30),
+                presets: llm_presets,
             },
             media: MediaConfig {
                 provider: media_provider,
@@ -237,10 +390,46 @@ impl Config {
         }
     }
 
-    pub fn llm_is_live(&self) -> bool {
-        self.llm.provider == "openrouter" && !self.llm.api_key.is_empty()
+    pub fn key_prefixes(&self) -> (&'static str, &'static str) {
+        if self.key_mode == "live" {
+            ("pk_live_", "sk_live_")
+        } else {
+            ("pk_test_", "sk_test_")
+        }
     }
 
+    /// True when the deployment is wired to a real text provider regardless of whether
+    /// it holds a deployment-level key. Under BYOK the key arrives per app, so the
+    /// provider must be constructed even when the deployment key is empty.
+    pub fn llm_provider_live(&self) -> bool {
+        !self.llm.provider.trim().is_empty() && self.llm.provider != "mock"
+    }
+
+    /// True when the deployment itself holds a provider key (doctor/health reporting).
+    pub fn llm_is_live(&self) -> bool {
+        self.llm_provider_live() && !self.llm.api_key.is_empty()
+    }
+
+    /// The deployment default text provider preset (never empty).
+    pub fn default_llm_preset(&self) -> &LlmPreset {
+        self.llm
+            .presets
+            .first()
+            .expect("config always has a default LLM preset")
+    }
+
+    /// A preset by its `config.llm.provider` name.
+    pub fn llm_preset(&self, name: &str) -> Option<&LlmPreset> {
+        self.llm.presets.iter().find(|preset| preset.name == name)
+    }
+
+    /// True when the deployment is wired to a real media provider regardless of whether
+    /// it holds a deployment-level key. Under BYOK the key arrives per app.
+    pub fn media_provider_live(&self) -> bool {
+        self.media.provider == "fal"
+    }
+
+    /// True when the deployment itself holds a media key (health/doctor reporting).
     pub fn media_is_live(&self) -> bool {
         self.media.provider == "fal" && !self.media.api_key.is_empty()
     }
@@ -258,6 +447,7 @@ pub fn test_config() -> Config {
         public_base_url: "http://localhost:8080".into(),
         jwt_secret: "test".into(),
         admin_key: "test".into(),
+        key_mode: "test".into(),
         artifact_signing_secret: "test".into(),
         worker_concurrency: 1,
         rate_limit_rps: 10_000,
@@ -279,6 +469,17 @@ pub fn test_config() -> Config {
             fallback_model: None,
             breaker_failures: 5,
             breaker_cooldown_secs: 30,
+            presets: vec![LlmPreset {
+                name: "openrouter".into(),
+                base_url: "http://localhost:1".into(),
+                auth_header: "Authorization".into(),
+                auth_scheme: "Bearer".into(),
+                key_secret: "llm_api_key".into(),
+                default_model: "mock".into(),
+                cheap_model: "mock".into(),
+                fallback_model: None,
+                api_key: String::new(),
+            }],
         },
         media: MediaConfig {
             provider: "mock".into(),

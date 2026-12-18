@@ -66,6 +66,8 @@ pub async fn migrate(pool: &PgPool, app_password: Option<&str>) -> anyhow::Resul
         include_str!("../migrations/0006_harness_contract.sql"),
         include_str!("../migrations/0007_fairness.sql"),
         include_str!("../migrations/0008_byok.sql"),
+        include_str!("../migrations/0009_cloud_quotas.sql"),
+        include_str!("../migrations/0010_lifecycle.sql"),
     ] {
         sqlx::raw_sql(sql).execute(pool).await?;
     }

@@ -32,18 +32,27 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             let subscriptions = subscriptions.clone();
             let model = model.clone();
             let system = system_prompt(&app_cfg, AUDIT_PROMPT);
+            let app_cfg = app_cfg.clone();
             async move {
                 let messages = vec![
                     Msg::system(system),
                     Msg::user(format!("Subscriptions: {subscriptions}")),
                 ];
+                let (preset, api_key) = crate::workflows::resolve_text_key(
+                    &io.pool, &io.cfg, &io.tenant, &app_cfg,
+                )
+                .await?;
+                crate::workflows::ensure_llm_key(&io.cfg, io.tenant.app_id, preset, &api_key)?;
+                let mut req = request(model, messages, "subscription_audit", true);
+                req.provider = preset.map(|p| p.name.clone());
+                req.api_key = api_key;
                 let out = crate::providers::cache::complete(
                     &io,
-                    request(model, messages, "subscription_audit", true),
+                    req,
                     std::sync::Arc::new(|_| {}),
                 )
                 .await
-                .map_err(|e| AppError::Other(anyhow::anyhow!("audit: {e}")))?;
+                .map_err(|e| AppError::provider_error(format!("audit: {e}")))?;
                 let parsed: Value = serde_json::from_str(&out.text)
                     .map_err(|e| AppError::Unprocessable(format!("auditor returned invalid JSON: {e}")))?;
                 Ok::<_, AppError>(json!({ "audit": parsed, "cost": out.cost_micros, "tokens_in": out.tokens_in, "tokens_out": out.tokens_out }))

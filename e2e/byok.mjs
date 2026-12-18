@@ -110,9 +110,19 @@ check(
 
 // ── per-app rate, independent of the cap ────────────────────────────────────
 await call("DELETE", `/v1/admin/apps/${appId}/secrets/llm_api_key`, { secret: sk });
-// config is patched with the app's own secret key, not the bootstrap admin key
-await call("PATCH", `/v1/admin/apps/${appId}`, {
+// limits are operator-owned: the app's own secret key may not raise its own caps,
+// the bootstrap admin key may
+const selfRaise = await call("PATCH", `/v1/admin/apps/${appId}`, {
   secret: sk,
+  body: { config: { limits: { rps: 1, runs_per_day: 0 } } },
+});
+check(
+  "an app secret key cannot change its own limits",
+  selfRaise.status === 403 && selfRaise.json?.error?.code === "forbidden",
+  `status=${selfRaise.status} code=${selfRaise.json?.error?.code}`
+);
+await call("PATCH", `/v1/admin/apps/${appId}`, {
+  admin: ADMIN_KEY,
   body: { config: { limits: { rps: 1, runs_per_day: 0 } } },
 });
 const burst = await Promise.all(Array.from({ length: 8 }, () => ask("burst")));

@@ -111,6 +111,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
             let model = model.clone();
             let system = system_prompt(&app_cfg, PLAN_PROMPT);
             let kind = kind.clone();
+            let app_cfg = app_cfg.clone();
             async move {
                 let subject = if kind == "video" {
                     "Produce a three-shot plan for a short silent clip."
@@ -121,13 +122,21 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
                     Msg::system(system),
                     Msg::user(format!("Brief: {prompt}\n{subject}")),
                 ];
+                let (preset, api_key) = crate::workflows::resolve_text_key(
+                    &io.pool, &io.cfg, &io.tenant, &app_cfg,
+                )
+                .await?;
+                crate::workflows::ensure_llm_key(&io.cfg, io.tenant.app_id, preset, &api_key)?;
+                let mut req = request(model, messages, "plan", true);
+                req.provider = preset.map(|p| p.name.clone());
+                req.api_key = api_key;
                 let out = crate::providers::cache::complete(
                     &io,
-                    request(model, messages, "plan", true),
+                    req,
                     std::sync::Arc::new(|_| {}),
                 )
                 .await
-                .map_err(|e| AppError::Other(anyhow::anyhow!("plan: {e}")))?;
+                .map_err(|e| AppError::provider_error(format!("plan: {e}")))?;
                 let parsed: Value = serde_json::from_str(&out.text).map_err(|e| {
                     AppError::Unprocessable(format!("planner returned invalid JSON: {e}"))
                 })?;
@@ -347,6 +356,10 @@ async fn generate(
                         let _ = tx.send((percent, message.to_string()));
                     });
                 let prompt_for_meta = prompt.clone();
+                // BYOK: the app's own Fal key, decrypted for this step only.
+                let media_key = crate::byok::fal_api_key(&io.pool, &io.cfg, &io.tenant).await?;
+                crate::workflows::ensure_media_key(&io.cfg, io.tenant.app_id, &media_key)?;
+                let media = io.media.with_key(media_key);
                 // Which route this generation is on (`text_to_video`, `image_to_video`,
                 // `video_to_video`) travels with the artifact's metadata.
                 let results: Vec<(crate::providers::media::MediaResult, String)> =
@@ -358,14 +371,13 @@ async fn generate(
                             reference: reference.clone(),
                         };
                         let mode = request.mode().to_string();
-                        let video = io
-                            .media
+                        let video = media
                             .generate_video(request, progress)
                             .await
                             .map_err(to_app_error)?;
                         vec![(video, mode)]
                     } else {
-                        io.media
+                        media
                             .generate_image(
                                 image_request(prompt, negative, 2, seed, reference.clone()),
                                 progress,
@@ -453,11 +465,13 @@ async fn review_step(
     let prompt = prompt.to_string();
     let images = images.to_vec();
     let model = model.to_string();
+    let app_cfg = app_config(&ctx.io()).await;
     let review = ctx
         .step(step, |io| {
             let prompt = prompt.clone();
             let images = images.clone();
             let model = model.clone();
+            let app_cfg = app_cfg.clone();
             async move {
                 let messages = vec![
                     Msg::system(REVIEW_PROMPT),
@@ -466,13 +480,21 @@ async fn review_step(
                         images.len()
                     )),
                 ];
+                let (preset, api_key) = crate::workflows::resolve_text_key(
+                    &io.pool, &io.cfg, &io.tenant, &app_cfg,
+                )
+                .await?;
+                crate::workflows::ensure_llm_key(&io.cfg, io.tenant.app_id, preset, &api_key)?;
+                let mut req = request(model, messages, "review", true);
+                req.provider = preset.map(|p| p.name.clone());
+                req.api_key = api_key;
                 let out = crate::providers::cache::complete(
                     &io,
-                    request(model, messages, "review", true),
+                    req,
                     std::sync::Arc::new(|_| {}),
                 )
                 .await
-                .map_err(|e| AppError::Other(anyhow::anyhow!("review: {e}")))?;
+                .map_err(|e| AppError::provider_error(format!("review: {e}")))?;
                 let parsed: Value = serde_json::from_str(&out.text).unwrap_or_else(|_| {
                     json!({ "score": 0.8, "notes": out.text, "verdict": "ship" })
                 });

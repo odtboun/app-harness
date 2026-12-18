@@ -78,6 +78,47 @@ fn fail(
     (status, Json(error_body(message, kind, param, code))).into_response()
 }
 
+/// A failed run surfaced to an OpenAI client. Provider auth/billing failures map to
+/// `insufficient_quota` (402) and provider rate limits to 429, matching OpenAI's own error
+/// vocabulary; everything else is a 500 `run_failed` with the provider message.
+fn run_error_response(message: String) -> Response {
+    let lower = message.to_lowercase();
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("user not found")
+        || lower.contains("invalid api key")
+        || lower.contains("unauthorized")
+    {
+        return fail(
+            StatusCode::PAYMENT_REQUIRED,
+            message,
+            "insufficient_quota",
+            None,
+            "insufficient_quota",
+        );
+    }
+    if lower.contains("429") || lower.contains("rate limit") {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "1")],
+            Json(error_body(
+                message,
+                "rate_limit_error",
+                None,
+                "rate_limit_exceeded",
+            )),
+        )
+            .into_response();
+    }
+    fail(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        message,
+        "server_error",
+        None,
+        "run_failed",
+    )
+}
+
 fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -119,7 +160,7 @@ async fn app_from_bearer(state: &AppState, headers: &HeaderMap) -> Result<Uuid, 
                 "internal",
             )
         })?;
-    app.ok_or_else(|| {
+    let app = app.ok_or_else(|| {
         fail(
             StatusCode::UNAUTHORIZED,
             "that API key is not valid on this deployment",
@@ -127,7 +168,18 @@ async fn app_from_bearer(state: &AppState, headers: &HeaderMap) -> Result<Uuid, 
             None,
             "invalid_api_key",
         )
-    })
+    })?;
+    // A disabled app is refused before any preflight, run or provider call.
+    if let Err(err) = crate::auth::require_app_enabled(state, app).await {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            err.to_string(),
+            "invalid_request_error",
+            None,
+            err.code(),
+        ));
+    }
+    Ok(app)
 }
 
 /// The tenant a shim request is metered against. With `user`, it is that user; without,
@@ -310,12 +362,43 @@ pub async fn chat_completions(
         };
     }
 
+    // BYOK pre-flight: fail before the run exists when no key is available at all for the
+    // app's text provider preset (neither its stored secret nor a deployment-level key).
+    // Without this the provider would see an empty key and return an opaque 401.
+    match crate::workflows::resolve_text_key(&state.pool, &state.cfg, &tenant, &app_cfg).await {
+        Ok((preset, key)) => {
+            if let Err(err) =
+                crate::workflows::ensure_llm_key(&state.cfg, tenant.app_id, preset, &key)
+            {
+                return fail(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    err.to_string(),
+                    "invalid_request_error",
+                    None,
+                    "model_unsupported",
+                );
+            }
+        }
+        Err(err) => {
+            return fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err.to_string(),
+                "server_error",
+                None,
+                "internal",
+            )
+        }
+    }
+
+    let default_model = crate::workflows::llm_preset_for(&state.cfg, &app_cfg)
+        .map(|preset| preset.default_model.clone())
+        .unwrap_or_else(|| state.cfg.llm.default_model.clone());
     let model = object
         .get("model")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .unwrap_or(&state.cfg.llm.default_model)
+        .unwrap_or(&default_model)
         .to_string();
 
     // Everything the workflow needs, in the run's own vocabulary. `params` is the
@@ -395,13 +478,7 @@ pub async fn chat_completions(
             }))
             .into_response()
         }
-        Err(message) => fail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            message,
-            "server_error",
-            None,
-            "run_failed",
-        ),
+        Err(message) => run_error_response(message),
     };
     with_run_id(response, run_id)
 }
@@ -674,9 +751,20 @@ async fn stream_response(
                             .get("error")
                             .and_then(|v| v.as_str())
                             .unwrap_or("run failed");
-                        let _ = tx.send(Ok(Event::default().data(
-                            error_body(message, "server_error", None, "run_failed").to_string(),
-                        )));
+                        let lower = message.to_lowercase();
+                        let (kind, code) = if lower.contains("401")
+                            || lower.contains("403")
+                            || lower.contains("user not found")
+                            || lower.contains("unauthorized")
+                        {
+                            ("insufficient_quota", "insufficient_quota")
+                        } else if lower.contains("429") || lower.contains("rate limit") {
+                            ("rate_limit_error", "rate_limit_exceeded")
+                        } else {
+                            ("server_error", "run_failed")
+                        };
+                        let _ = tx.send(Ok(Event::default()
+                            .data(error_body(message, kind, None, code).to_string())));
                         finished = true;
                     }
                     _ => {}
@@ -774,12 +862,14 @@ pub fn models_payload(
     state: &AppState,
     cfg: &Value,
     bindings: &[crate::providers::binding::ModelBinding],
+    app_has_llm_key: bool,
+    app_has_media_key: bool,
 ) -> Value {
     let provider = state.media.provider_name();
     let models: Vec<Value> = bindings
         .iter()
         .map(|binding| {
-            let reason = binding.unavailable(&state.cfg);
+            let reason = binding.unavailable_with_key(&state.cfg, app_has_media_key);
             json!({
                 "capability": binding.capability,
                 "provider": binding.provider_or(provider),
@@ -794,23 +884,43 @@ pub fn models_payload(
         .collect();
 
     // `data[].id` must be the exact string a client sends back as `model`.
+    let text_preset = crate::workflows::llm_preset_for(&state.cfg, cfg);
+    let text_default = text_preset
+        .map(|p| p.default_model.clone())
+        .unwrap_or_else(|| state.cfg.llm.default_model.clone());
+    let text_cheap = text_preset
+        .map(|p| p.cheap_model.clone())
+        .unwrap_or_else(|| state.cfg.llm.cheap_model.clone());
+    let text_fallback = text_preset
+        .map(|p| p.fallback_model.clone())
+        .unwrap_or_else(|| state.cfg.llm.fallback_model.clone());
+    let text_provider = text_preset
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| state.cfg.llm.provider.clone());
+    // Live deployment: available when the app stored this preset's key or the preset
+    // carries a deployment key. Mock deployment: always available offline.
+    let text_available = match text_preset {
+        Some(p) => app_has_llm_key || !p.api_key.trim().is_empty(),
+        None => true,
+    };
     let mut data: Vec<Value> = Vec::new();
-    for text_model in [
-        Some(state.cfg.llm.default_model.clone()),
-        Some(state.cfg.llm.cheap_model.clone()),
-        state.cfg.llm.fallback_model.clone(),
-    ]
-    .into_iter()
-    .flatten()
+    let mut seen_text_models: Vec<String> = Vec::new();
+    for text_model in [Some(text_default), Some(text_cheap), text_fallback]
+        .into_iter()
+        .flatten()
     {
+        if seen_text_models.contains(&text_model) {
+            continue;
+        }
+        seen_text_models.push(text_model.clone());
         data.push(json!({
             "id": text_model,
             "object": "model",
             "created": 0,
-            "owned_by": state.cfg.llm.provider,
+            "owned_by": text_provider,
             "capability": "chat",
             "unit": "token",
-            "available": state.cfg.llm_is_live() || state.cfg.llm.provider == "mock",
+            "available": text_available,
         }));
     }
     for binding in bindings {
@@ -822,11 +932,10 @@ pub fn models_payload(
             "capability": binding.capability,
             "unit": binding.unit,
             "price_micros_per_unit": binding.price_micros,
-            "available": binding.unavailable(&state.cfg).is_none(),
+            "available": binding.unavailable_with_key(&state.cfg, app_has_media_key).is_none(),
         }));
     }
 
-    let _ = cfg;
     json!({
         "object": "list",
         "data": data,

@@ -32,7 +32,7 @@ Rust service + Postgres + S3-compatible storage. TypeScript SDK, Swift package, 
 ```bash
 make setup          # once: database, bucket, dependencies
 make dev            # Postgres + MinIO + migrations + demo apps + API :8080 + worker + signal sink
-make e2e            # every suite, one aggregate (12 suites, 277 checks); keeps going after a failure
+make e2e            # every suite, one aggregate (17 suites, 345 checks); keeps going after a failure
 harness doctor      # wiring check; --live also calls each model provider once
 ```
 
@@ -57,12 +57,14 @@ database, the `harness_app` role and the `app-harness-artifacts` bucket keep the
 ## Create an app on a deployment
 
 ```bash
-leftspin init --api https://<url> --admin-key <ADMIN_KEY> \
+harness init --api https://<url> --admin-key <ADMIN_KEY> \
   --name "MyApp" --slug myapp --xcconfig ./Leftspin.xcconfig
 ```
 
 Prints `pk_…` (goes in the app) and `sk_…` (stays on the operator's machine; use it for
-`leftspin apps config|show|rotate` and `leftspin runs …`).
+`harness apps config|show|rotate` and `leftspin runs …`). The hosted, self-serve product
+(claim, plans, Stripe) lives in the private `leftspin-cloud` repo and creates apps through
+the same admin API.
 
 ## Migrate an existing backend endpoint
 

@@ -192,7 +192,7 @@ impl Llm for ResilientLlm {
         }
     }
 
-    fn provider_name(&self) -> &'static str {
+    fn provider_name(&self) -> &str {
         self.primary.provider_name()
     }
 }
@@ -252,7 +252,7 @@ mod tests {
                 finish_reason: "stop".into(),
             })
         }
-        fn provider_name(&self) -> &'static str {
+        fn provider_name(&self) -> &str {
             self.name
         }
     }

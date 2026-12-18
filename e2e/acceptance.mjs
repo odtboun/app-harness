@@ -119,7 +119,7 @@ async function main() {
   // later via runs_per_day_per_user — so a stale cap must not fail this suite.
   await fetch(`${API}/v1/admin/apps/${luma.id}`, {
     method: "PATCH",
-    headers: { "content-type": "application/json", "x-secret-key": luma.secret_key },
+    headers: { "content-type": "application/json", "x-secret-key": luma.secret_key, "x-admin-key": process.env.ADMIN_KEY ?? "" },
     body: JSON.stringify({ config: { limits: { monthly_credits_micros: 500_000_000, runs_per_day_per_user: 500 } } }),
   });
 
@@ -298,11 +298,13 @@ async function main() {
   );
 
   const secretHeaders = { "content-type": "application/json", "x-secret-key": luma.secret_key };
+  // plan/limits changes are operator-only (x-admin-key); the app secret may not raise its own caps
+  const limitsHeaders = { ...secretHeaders, "x-admin-key": process.env.ADMIN_KEY ?? "" };
   const runsToday = (await a.listRuns()).length;
   const limits = { monthly_credits_micros: 5_000_000, runs_per_day_per_user: runsToday + 2 };
   await fetch(`${API}/v1/admin/apps/${luma.id}`, {
     method: "PATCH",
-    headers: secretHeaders,
+    headers: limitsHeaders,
     body: JSON.stringify({ config: { limits } }),
   });
   let quotaStatus = 0;
@@ -325,7 +327,7 @@ async function main() {
   );
   await fetch(`${API}/v1/admin/apps/${luma.id}`, {
     method: "PATCH",
-    headers: secretHeaders,
+    headers: limitsHeaders,
     // Headroom, not a test value: the 402 above is forced by runs_per_day_per_user,
     // while the credit cap accumulates across every run ever made against this dev
     // database. Restoring it to $5 makes the *next* suite run fail with 402 for reasons

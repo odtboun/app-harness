@@ -11,7 +11,7 @@
 | Artifact | Name | Identifiers |
 |---|---|---|
 | service, self-hosted | **Leftspin App Harness** (App Harness) | repo `odtboun/app-harness`, crate `crates/harness`, binary `harness`, DB `app_harness`, role `harness_app`, bucket `app-harness-artifacts`, env `HARNESS_*`, image `app-harness:allinone` |
-| service, hosted | **Leftspin App Harness Cloud** | — |
+| service, hosted | **Leftspin Cloud** (plans: Hobby · Solo · Plus) | private repo `odtboun/leftspin-cloud`; control plane in front of the same image |
 | embedded library | **Leftspin App SDK** (App SDK) | repo `odtboun/app-sdk`, npm `leftspin-sdk`, bin `leftspin` |
 | thin clients | **Leftspin API clients** | `packages/client-ts` (npm `leftspin-client`, class `LeftspinClient`), `packages/client-swift` (module `LeftspinClient`) |
 

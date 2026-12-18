@@ -53,6 +53,18 @@ pub fn to_app_error(err: anyhow::Error) -> AppError {
     }
 }
 
+/// Text-provider errors: a failed LLM call gets `provider_error` (502), not the media
+/// code — a customer's bad OpenRouter key must not read as a media provider fault.
+pub fn llm_to_app_error(err: anyhow::Error) -> AppError {
+    match err.downcast::<MediaError>() {
+        Ok(MediaError::Unsupported(message)) => AppError::media_unsupported(message),
+        Ok(MediaError::Invalid(message)) => AppError::media_invalid(message),
+        Ok(MediaError::TooLarge(message)) => AppError::media_too_large(message),
+        Ok(MediaError::Provider(message)) => AppError::provider_error(message),
+        Err(other) => AppError::provider_error(other.to_string()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediaCapabilities {
     pub image: bool,
@@ -335,6 +347,13 @@ fn silent_sink() -> ProgressSink {
 #[async_trait]
 pub trait Media: Send + Sync {
     fn provider_name(&self) -> &'static str;
+
+    /// A handle bound to this app's own provider key for one step (BYOK). The mock
+    /// ignores it; Fal prefers it over any deployment-level key.
+    fn with_key(
+        &self,
+        key: Option<crate::providers::llm::SecretString>,
+    ) -> std::sync::Arc<dyn Media>;
     fn capabilities(&self) -> MediaCapabilities;
     /// The declarative bindings this provider would use, so a `GET /v1/models` can list
     /// "which model, which capability, which price" without knowing any provider's shape.
@@ -378,6 +397,8 @@ pub trait Media: Send + Sync {
 pub struct Fal {
     client: reqwest::Client,
     cfg: Config,
+    /// Per-request app key (BYOK). `None` falls back to the deployment key.
+    key_override: Option<crate::providers::llm::SecretString>,
     /// One declarative descriptor per capability. `understand_video` and `generate_video`
     /// are dispatched entirely from these, so a new model id — or a vendor with different
     /// field names — is configuration, not code (`providers::binding`).
@@ -432,6 +453,7 @@ impl Fal {
         Self {
             client,
             cfg,
+            key_override: None,
             bindings,
         }
     }
@@ -451,7 +473,7 @@ impl Fal {
             ))
             .into());
         }
-        if self.cfg.media.api_key.trim().is_empty() {
+        if self.key_override.is_none() && self.cfg.media.api_key.trim().is_empty() {
             return Err(MediaError::Provider("fal: FAL_KEY is not set".into()).into());
         }
         Ok(model.to_string())
@@ -475,12 +497,30 @@ impl Fal {
     /// `Key <key>` for Fal, the named env var's value, from the binding rather than from a
     /// hardcoded assumption about the vendor.
     fn credential(&self, binding: &ModelBinding) -> String {
+        if let Some(key) = &self.key_override {
+            return key.0.clone();
+        }
         binding
             .auth_env
             .as_deref()
             .and_then(|name| std::env::var(name).ok())
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| self.cfg.media.api_key.clone())
+    }
+
+    /// `binding.unavailable` with the app's own key taken into account: a missing
+    /// credential is satisfied by `key_override`, every other reason still applies.
+    fn unavailable_for(&self, binding: &ModelBinding) -> Option<String> {
+        match binding.unavailable(&self.cfg) {
+            Some(reason) if reason.starts_with("credential") => {
+                if self.key_override.is_some() {
+                    None
+                } else {
+                    Some(reason)
+                }
+            }
+            other => other,
+        }
     }
 
     fn authorised(
@@ -652,6 +692,18 @@ impl Media for Fal {
         "fal"
     }
 
+    fn with_key(
+        &self,
+        key: Option<crate::providers::llm::SecretString>,
+    ) -> std::sync::Arc<dyn Media> {
+        std::sync::Arc::new(Fal {
+            client: self.client.clone(),
+            cfg: self.cfg.clone(),
+            key_override: key,
+            bindings: self.bindings.clone(),
+        })
+    }
+
     fn capabilities(&self) -> MediaCapabilities {
         // The table *is* the capability statement: a binding with a model id exists, or the
         // deployment cannot do that modality. Image/audio still read their ids from config
@@ -691,7 +743,7 @@ impl Media for Fal {
         }
         // Unavailable now (no key, unimplemented transport) is the same failure
         // `GET /v1/models` reports — raised before any HTTP call, never a 500.
-        if let Some(reason) = binding.unavailable(&self.cfg) {
+        if let Some(reason) = self.unavailable_for(binding) {
             return Err(MediaError::Unsupported(reason).into());
         }
         // §3: a capability that receives a modality it cannot pass to the model is
@@ -941,27 +993,34 @@ impl Media for Fal {
     }
 
     async fn transcribe(&self, attachment: &Attachment) -> anyhow::Result<Transcription> {
-        let model = self.model(&self.cfg.media.stt_model, "transcription")?;
+        let binding = self.binding("stt")?;
+        if self.credential(binding).trim().is_empty() {
+            return Err(MediaError::Provider("fal: FAL_KEY is not set".into()).into());
+        }
         let audio_url = Self::reference_url(attachment, "transcription")?;
-        let result = self
-            .run(
-                &model,
-                json!({ "audio_url": audio_url, "task": "transcribe", "diarize": false }),
-                &silent_sink(),
-            )
-            .await?;
-        let text = result
-            .get("text")
-            .or_else(|| result.get("transcription"))
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| MediaError::Provider(format!("fal: no transcript in {result}")))?
-            .to_string();
+        // Binding-driven (MODEL_BINDINGS.md): model, field names and literal extras
+        // (task=transcribe) live on the binding; MEDIA_BINDINGS can swap vendors.
+        let body = binding.request_body(&BindingInputs {
+            audio_url: Some(&audio_url),
+            ..Default::default()
+        });
+        let result = self.execute(binding, body, &silent_sink()).await?;
+        let text = binding
+            .result(&result)
+            .or_else(|| {
+                result
+                    .get("text")
+                    .or_else(|| result.get("transcription"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .ok_or_else(|| MediaError::Provider(format!("fal: no transcript in {result}")))?;
         let duration_ms = attachment.duration_ms.unwrap_or(0).max(0);
         Ok(Transcription {
             text,
             duration_ms,
-            provider: "fal".into(),
-            model,
+            provider: binding.provider_or("fal").to_string(),
+            model: binding.model.clone(),
             cost_micros: (self.cfg.media.price_micros_per_minute * duration_ms) / 60_000,
         })
     }
@@ -1000,20 +1059,33 @@ impl Media for Fal {
     }
 
     async fn speak(&self, req: SpeechRequest) -> anyhow::Result<MediaResult> {
-        let model = self.model(&self.cfg.media.tts_model, "speech synthesis")?;
+        let binding = self.binding("tts")?;
+        if self.credential(binding).trim().is_empty() {
+            return Err(MediaError::Provider("fal: FAL_KEY is not set".into()).into());
+        }
         let chars = req.text.chars().count() as i64;
-        let mut body = json!({ "text": req.text, "output_format": "wav" });
+        let mut body = binding.request_body(&BindingInputs {
+            prompt: Some(&req.text),
+            ..Default::default()
+        });
+        // `voice` is not in the fixed field vocabulary; a caller-supplied voice rides
+        // beside `fields.extras` (models that declare a `voice` field accept it).
         if let Some(voice) = &req.voice {
             body["voice"] = json!(voice);
         }
-        let result = self.run(&model, body, &silent_sink()).await?;
-        let url = result
-            .pointer("/audio/url")
-            .or_else(|| result.get("audio_url"))
-            .and_then(|v| v.as_str())
+        let result = self.execute(binding, body, &silent_sink()).await?;
+        let url = binding
+            .result(&result)
+            .or_else(|| {
+                result
+                    .pointer("/audio/url")
+                    .or_else(|| result.get("audio_url"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
             .ok_or_else(|| MediaError::Provider(format!("fal: no audio url in {result}")))?;
-        let bytes = self.download(url).await?;
-        let content_type = content_type_from_url(url);
+        let bytes = self.download(&url).await?;
+        let content_type = content_type_from_url(&url);
         Ok(MediaResult {
             duration_ms: crate::providers::wav::duration_ms(&bytes),
             bytes,
@@ -1021,10 +1093,10 @@ impl Media for Fal {
             modality: "audio".into(),
             width: None,
             height: None,
-            provider: "fal".into(),
-            model,
-            unit: "kchar".into(),
-            cost_micros: (self.cfg.media.price_micros_per_kchar * chars) / 1000,
+            provider: binding.provider_or("fal").to_string(),
+            model: binding.model.clone(),
+            unit: binding.unit.clone(),
+            cost_micros: (binding.price_micros * chars) / 1000,
             prompt: req.text,
         })
     }
@@ -1048,16 +1120,34 @@ impl Media for MockMedia {
         "mock"
     }
 
-    /// Everything, because the mock has no model ids to be missing. Capability gating
-    /// is still exercised: callers branch on this, not on the provider name.
-    fn capabilities(&self) -> MediaCapabilities {
-        MediaCapabilities::all()
+    fn with_key(
+        &self,
+        _key: Option<crate::providers::llm::SecretString>,
+    ) -> std::sync::Arc<dyn Media> {
+        std::sync::Arc::new(MockMedia {
+            cfg: self.cfg.clone(),
+        })
     }
 
-    /// The mock's own table: five capabilities, `sync` transport, no credential. Listing it
-    /// is what lets an offline `GET /v1/models` describe what the suite exercises.
+    /// Everything in dev, nothing in production: a production deployment that was left on
+    /// MEDIA_PROVIDER=mock must not advertise fake media as available or run mock jobs for
+    /// paying customers. Capability gating is still exercised in dev/tests.
+    fn capabilities(&self) -> MediaCapabilities {
+        if self.cfg.env_name == "production" {
+            MediaCapabilities::none()
+        } else {
+            MediaCapabilities::all()
+        }
+    }
+
+    /// The mock's own table in dev: five capabilities, `sync` transport, no credential.
+    /// Empty in production for the same reason `capabilities()` is none there.
     fn model_bindings(&self) -> Vec<ModelBinding> {
-        ModelBinding::mock_defaults(&self.cfg)
+        if self.cfg.env_name == "production" {
+            Vec::new()
+        } else {
+            ModelBinding::mock_defaults(&self.cfg)
+        }
     }
 
     /// The mock executes every capability the daemon does, so `model_call` is exercised

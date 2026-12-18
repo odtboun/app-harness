@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use crate::attachment::{self, Attachment};
 use crate::engine::{RunCtx, StepIo};
 use crate::providers::llm::{ContentPart, Msg};
-use crate::providers::media::{to_app_error, SpeechRequest};
+use crate::providers::media::{llm_to_app_error, to_app_error, SpeechRequest};
 use crate::workflows::{
     app_config, load_memory, media_meta, meter, request, route_model, save_memory, store_artifact,
 };
@@ -300,7 +300,15 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
         .pointer("/json_mode")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let req = request(model, messages, "chat", json_mode).with_attachments(native.clone());
+    // BYOK: the app's own provider key for its chosen text preset, decrypted for this
+    // run only. Resolved before the step so a missing key is a typed error, not an
+    // empty-bearer provider 401.
+    let (preset, api_key) =
+        crate::workflows::resolve_text_key(&ctx.pool, &ctx.cfg, &ctx.tenant, &app_cfg).await?;
+    crate::workflows::ensure_llm_key(&ctx.cfg, ctx.tenant.app_id, preset, &api_key)?;
+    let mut req = request(model, messages, "chat", json_mode).with_attachments(native.clone());
+    req.provider = preset.map(|p| p.name.clone());
+    req.api_key = api_key;
     let output = ctx
         .step("llm.complete", |io| async move {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -319,7 +327,7 @@ pub async fn run(ctx: &mut RunCtx) -> Result<Value, AppError> {
                 });
             let out = crate::providers::cache::complete(&io, req.clone(), sink)
                 .await
-                .map_err(to_app_error)?;
+                .map_err(llm_to_app_error)?;
             let _ = tokio::time::timeout(std::time::Duration::from_secs(10), pump).await;
             Ok::<_, AppError>(out)
         })
@@ -440,6 +448,10 @@ async fn describe_step(
             io.media.provider_name()
         )));
     }
+    // BYOK: the app's own Fal key, decrypted for this step only.
+    let media_key = crate::byok::fal_api_key(&io.pool, &io.cfg, &io.tenant).await?;
+    crate::workflows::ensure_media_key(&io.cfg, io.tenant.app_id, &media_key)?;
+    let media = io.media.with_key(media_key);
     let mut out = Vec::with_capacity(videos.len());
     for attachment in &videos {
         let mut attachment = attachment.clone();
@@ -450,8 +462,7 @@ async fn describe_step(
                 attachment.id,
             ));
         }
-        let understanding = io
-            .media
+        let understanding = media
             .understand_video(&attachment, &prompt, false)
             .await
             .map_err(to_app_error)?;
@@ -502,13 +513,12 @@ async fn transcribe_step(io: &StepIo, audio: Vec<Attachment>) -> Result<Vec<Valu
             io.media.provider_name()
         )));
     }
+    let media_key = crate::byok::fal_api_key(&io.pool, &io.cfg, &io.tenant).await?;
+    crate::workflows::ensure_media_key(&io.cfg, io.tenant.app_id, &media_key)?;
+    let media = io.media.with_key(media_key);
     let mut out = Vec::with_capacity(loaded.len());
     for attachment in &loaded {
-        let transcription = io
-            .media
-            .transcribe(attachment)
-            .await
-            .map_err(to_app_error)?;
+        let transcription = media.transcribe(attachment).await.map_err(to_app_error)?;
         // Billed in the unit the provider bills in: minutes of audio (MEDIA.md §8).
         meter(
             io,
@@ -545,8 +555,10 @@ async fn transcribe_step(io: &StepIo, audio: Vec<Attachment>) -> Result<Vec<Valu
 /// artifact id instead of paying the TTS provider again — and the cost lands in
 /// `usage_records` with unit `kchar`.
 async fn speak_step(io: &StepIo, text: String, voice: Option<String>) -> Result<Value, AppError> {
-    let result = io
-        .media
+    let media_key = crate::byok::fal_api_key(&io.pool, &io.cfg, &io.tenant).await?;
+    crate::workflows::ensure_media_key(&io.cfg, io.tenant.app_id, &media_key)?;
+    let media = io.media.with_key(media_key);
+    let result = media
         .speak(SpeechRequest {
             text: text.clone(),
             voice,

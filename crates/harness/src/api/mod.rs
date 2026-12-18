@@ -63,7 +63,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/schedules/{id}",
             axum::routing::delete(schedules::remove),
         )
-        .route("/v1/artifacts/{id}", get(artifacts::get_one))
+        .route(
+            "/v1/artifacts/{id}",
+            get(artifacts::get_one).delete(artifacts::delete_one),
+        )
         // The generic model surface (MODEL_BINDINGS.md §5): what this deployment can do,
         // and a durable run of one capability.
         .route("/v1/models", get(models::list))
@@ -87,6 +90,12 @@ pub fn router(state: AppState) -> Router {
                 .delete(admin::delete_app),
         )
         .route("/v1/admin/apps/{id}/rotate-keys", post(admin::rotate_keys))
+        .route("/v1/admin/apps/{id}/disable", post(admin::disable_app))
+        .route("/v1/admin/apps/{id}/enable", post(admin::enable_app))
+        .route(
+            "/v1/admin/apps/{id}/prune-artifacts",
+            post(admin::prune_artifacts),
+        )
         .route("/v1/admin/apps/{id}/secrets", get(admin::list_secrets))
         .route(
             "/v1/admin/apps/{id}/secrets/{name}",
@@ -132,25 +141,46 @@ pub fn router(state: AppState) -> Router {
 /// Build the shared runtime state (pool, providers, blob store).
 pub async fn bootstrap(cfg: Config) -> anyhow::Result<AppState> {
     let pool = crate::db::connect(&cfg.database_url).await?;
-    let primary: std::sync::Arc<dyn crate::providers::llm::Llm> = if cfg.llm_is_live() {
-        std::sync::Arc::new(crate::providers::llm::OpenRouter::new(cfg.clone()))
-    } else {
-        std::sync::Arc::new(crate::providers::llm::MockLlm::new(cfg.clone()))
+    // One resilient backend per provider preset; the router picks the preset the app's
+    // `config.llm.provider` names. Each preset keeps its own fallback model and breaker.
+    let breaker = || crate::providers::resilience::BreakerConfig {
+        failures: cfg.llm.breaker_failures,
+        cooldown: std::time::Duration::from_secs(cfg.llm.breaker_cooldown_secs),
     };
-    // The fallback is the same provider on a different model: a slug-level failover is
-    // the common case (one model rate-limited, its neighbour not).
-    let fallback = cfg.llm.fallback_model.as_ref().map(|_| primary.clone());
-    let llm: std::sync::Arc<dyn crate::providers::llm::Llm> =
+    let llm: std::sync::Arc<dyn crate::providers::llm::Llm> = if cfg.llm_provider_live() {
+        let mut routes: Vec<(String, std::sync::Arc<dyn crate::providers::llm::Llm>)> =
+            Vec::with_capacity(cfg.llm.presets.len());
+        for preset in &cfg.llm.presets {
+            let primary: std::sync::Arc<dyn crate::providers::llm::Llm> = std::sync::Arc::new(
+                crate::providers::llm::OpenRouter::from_preset(cfg.clone(), preset),
+            );
+            // The fallback is the same provider on a different model: a slug-level
+            // failover is the common case (one model rate-limited, its neighbour not).
+            let fallback = preset.fallback_model.as_ref().map(|_| primary.clone());
+            let routed: std::sync::Arc<dyn crate::providers::llm::Llm> =
+                std::sync::Arc::new(crate::providers::resilience::ResilientLlm::new(
+                    primary,
+                    fallback,
+                    preset.fallback_model.clone(),
+                    breaker(),
+                ));
+            routes.push((preset.name.clone(), routed));
+        }
+        std::sync::Arc::new(crate::providers::llm::LlmRouter::new(
+            &cfg.llm.provider,
+            routes,
+        ))
+    } else {
+        let primary: std::sync::Arc<dyn crate::providers::llm::Llm> =
+            std::sync::Arc::new(crate::providers::llm::MockLlm::new(cfg.clone()));
         std::sync::Arc::new(crate::providers::resilience::ResilientLlm::new(
             primary,
-            fallback,
+            None,
             cfg.llm.fallback_model.clone(),
-            crate::providers::resilience::BreakerConfig {
-                failures: cfg.llm.breaker_failures,
-                cooldown: std::time::Duration::from_secs(cfg.llm.breaker_cooldown_secs),
-            },
-        ));
-    let media: std::sync::Arc<dyn crate::providers::media::Media> = if cfg.media_is_live() {
+            breaker(),
+        ))
+    };
+    let media: std::sync::Arc<dyn crate::providers::media::Media> = if cfg.media_provider_live() {
         std::sync::Arc::new(crate::providers::media::Fal::new(cfg.clone()))
     } else {
         std::sync::Arc::new(crate::providers::media::MockMedia::new(cfg.clone()))
@@ -185,10 +215,18 @@ async fn health(
         "ok": db_ok,
         "db": db_ok,
         "llm_provider": state.llm.provider_name(),
+        "llm_providers": state
+            .cfg
+            .llm
+            .presets
+            .iter()
+            .filter(|p| state.cfg.llm_provider_live() && p.name != "mock")
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>(),
         "media_provider": state.media.provider_name(),
         "blob_backend": state.blobs.backend(),
-        "live_llm": state.cfg.llm_is_live(),
-        "live_media": state.cfg.media_is_live(),
+        "live_llm": state.cfg.llm_provider_live() || state.cfg.llm_is_live(),
+        "live_media": state.cfg.media_provider_live() || state.cfg.media_is_live(),
         "signal_sink": state.cfg.signal_webhook.is_some(),
     }))
 }
