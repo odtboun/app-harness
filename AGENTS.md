@@ -32,7 +32,7 @@ Rust service + Postgres + S3-compatible storage. TypeScript SDK, Swift package, 
 ```bash
 make setup          # once: database, bucket, dependencies
 make dev            # Postgres + MinIO + migrations + demo apps + API :8080 + worker + signal sink
-make e2e            # every suite, one aggregate (18 suites, 392 checks); keeps going after a failure
+make e2e            # every suite, one aggregate (18 suites, 394 checks); keeps going after a failure
 harness doctor      # wiring check; --live also calls each model provider once
 ```
 

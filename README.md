@@ -42,7 +42,7 @@ The agent-reader entry point is [`AGENTS.md`](AGENTS.md); the same content is at
 ```bash
 make setup    # node deps + SDK build + cargo build
 make dev      # postgres, minio(S3), migrations, 2 demo apps, API, worker, signal sink
-make e2e      # 18 suites, 392 checks; includes killing the worker mid-job
+make e2e      # 18 suites, 394 checks; includes killing the worker mid-job
 make ios      # demo app in the iOS simulator     (android: make android)
 ```
 
@@ -144,7 +144,7 @@ Sign in with two different user ids to see the isolation proof — the second us
 ## Prove it
 
 ```bash
-make e2e            # 18 suites · 392 checks: App Harness, agent, workbench, BYOK, lifecycle, cloud, stage-0 (~5 min)
+make e2e            # 18 suites · 394 checks: App Harness, agent, workbench, BYOK, lifecycle, cloud, stage-0 (~5 min)
 make e2e-workbench  # control plane: 16 checks (apps, keys, audit, rotation, CLI)
 make e2e-docker     # container path: 9 checks, includes killing the worker *container*
 ```

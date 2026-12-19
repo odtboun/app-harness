@@ -32,5 +32,5 @@ GET  /v1/usage        per user, per app
 
 ```
 make setup && make dev      # API :8080, worker, Postgres, MinIO, demo apps
-make e2e                    # 18 suites, 392 checks
+make e2e                    # 18 suites, 394 checks
 ```
