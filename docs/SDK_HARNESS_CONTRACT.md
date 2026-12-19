@@ -226,10 +226,12 @@ to a third party. A tool that needs to know who the user is receives the run's a
 a bearer token that speaks for the session. Actor identity is not end-user identity; the two must not
 collapse into one field.
 
-**(c) Status.** `Designed; not implemented — gated on item 5 (tool calling) in §3`. No part of this
-subsection describes behaviour that exists today. It is a constraint on the first implementation, not a
-description of one: a tool layer that stores a secret value in a declaration, journals one in `args`, or
-passes the session JWT to a third party is a regression against this document.
+**Status: landed.** `workflow: "agent"` implements this loop in
+`crates/harness/src/workflows/agent.rs`: HTTP callbacks are HMAC-signed with an
+`app_secrets` handle, the external user id travels as an identity assertion (never
+the session JWT), intent rows are written before any network call, and the three
+modes are enforced on recovery. Client-executed tools suspend the run and submit
+through `POST /v1/runs/:id/tools/:call_id/result`. See `docs/AGENT_TOOL_CALLS.md`.
 
 ### 2.6 Media: image, audio, video — same shapes on both sides
 
@@ -334,7 +336,7 @@ after the first paying app exists.
 | 2 | Rust packager: canonical JSON, section order, `sha256({system, tools})` | `workflows/mod.rs:243 system_prompt()` returns a string | ~1–2 days | **landed** — `crates/harness/src/prompt.rs`; byte-identical to the TS packager (§6, case 1) |
 | 3 | Cache + prefix fields on the run and in `usage` | zero matches for `cache_read`, `prefix_hash`, `cached_tokens` in `crates/` | 1 migration + adapter plumbing, ~1 day | **landed** — `runs.cache_read_tokens` / `cache_write_tokens`, `usage_records` too; OpenRouter reads `prompt_tokens_details.cached_tokens` and subtracts |
 | 4 | Memory moves out of the system prompt into the user block | `workflows/chat.rs:78` concatenates memory **inside** the cached block | small diff, ~half a day | **landed** — system = app prefix only; memory + `users.meta` become a second system segment |
-| 5 | Tool declarations read from the context; modes enforced; intent-before-effect | `apply_side_effect` exists; modes do not, and `LlmRequest` has **no `tools` field** — this is new capability, not a port | ~8–12 days | **not started** |
+| 5 | Tool declarations read from the context; modes enforced; intent-before-effect | `apply_side_effect` exists; modes do not, and `LlmRequest` has **no `tools` field** — this is new capability, not a port | ~8–12 days | **landed** — `workflow: "agent"`, `crates/harness/src/workflows/agent.rs` + `crates/harness/src/tools.rs`, `tool_calls` table (`0011_agent_tools.sql`), HTTP + client executors, approvals, idempotency modes, e2e `agent` suite |
 | 6 | Per-run budget (`max_cost_usd`, `max_steps`) beside the existing quotas | `enforce_quota` is monthly/daily only | ~half a day | **landed (money only)** — `max_cost_usd` checked before every step, and in `model_call` against the call's own estimate before it is submitted; `max_steps` still absent |
 | 7 | Per-app provider credentials | `state.rs:18 llm: Arc<dyn Llm>` is process-wide; `route_model` picks a *model* only | see §8.1 — a product decision first | **blocked on §8.1** |
 
@@ -472,10 +474,11 @@ journal ordering; those are not covered yet.
 | 2 — SLA | nothing in this document | — | — |
 | BYOC | nothing in this document | their bill | — |
 
-The honest summary: **items 1–4 are free in infrastructure and cheap in time (~a week), and they are what
-make the cache claim true. Item 5 is the expensive one** — the App Harness has no tool calling at all today
-(`LlmRequest` carries no `tools`, the provider adapter ignores `tool_calls`), so it is new capability
-rather than a port. Everything after item 4 is a consequence of item 5.
+The honest summary: **items 1–4 made the cache claim true; item 5 (hosted tool loops) is now
+implemented** as `workflow: "agent"`: SSE/keyed `tool_calls` journal, HTTP and client executors,
+approvals, concurrent safe HTTP calls, metering, and crash recovery for all three side-effect modes.
+The remaining gaps are catalogued tool loading above 8 inline tools and built-in compute/browser
+sandboxes; both are additive tools on the same executor contract.
 
 Its value is that it converts "we also have an OSS harness" into "the product runs the same loop the
 customer already ran locally", which is the only version of the open-core story that survives a

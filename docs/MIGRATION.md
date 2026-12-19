@@ -18,6 +18,7 @@ Pick the row that matches your feature, and the migration is the same shape.
 | Your feature | Primitive | Example |
 |---|---|---|
 | Anything that answers text, streaming | `workflow: "chat"` + `config.system_prompt` | translation, tutor, companion, summariser |
+| An agent with your own tools | `workflow: "agent"` + declared HTTP/client tools (`docs/AGENT_TOOL_CALLS.md`) | booking, support, research, ops |
 | Text that must come back as fields | `chat` + `config.json_mode: true` (returns `output.json`) | extract, classify, route, score |
 | Long generation with progress and artifacts | `workflow: "studio_job"` | image sets, renders, media pipelines |
 | An irreversible action behind a human tap | `studio_job`/`subscription_audit` approval gate | publish, cancel, book, charge |
@@ -188,9 +189,10 @@ Three workflows exist today (`chat`, `studio_job`, `subscription_audit`), shaped
 
 That covers prompt-shaped products and media pipelines. It does **not** cover, yet:
 
-- **custom multi-step pipelines** (your own sequence of steps, not one of the three) — the engine
+- **custom multi-step pipelines** (your own workflow sequence outside `chat`/`agent`/`studio_job`) — the engine
   already journals arbitrary steps, so this is a workflow-definition surface, not new machinery;
-- **tool calling** — a run cannot call your API mid-flight;
+- hosted agents execute app-owned HTTP tools or client-submitted tool results; built-in
+  compute/browser sandboxes are not included.
 - **video understanding** — video attachments are stored and billed, but frames are your pipeline (§5).
 
 If your app needs one of those, the honest answer is "not this week", not "we'll make it fit". The

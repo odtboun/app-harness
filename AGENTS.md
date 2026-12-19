@@ -32,7 +32,7 @@ Rust service + Postgres + S3-compatible storage. TypeScript SDK, Swift package, 
 ```bash
 make setup          # once: database, bucket, dependencies
 make dev            # Postgres + MinIO + migrations + demo apps + API :8080 + worker + signal sink
-make e2e            # every suite, one aggregate (17 suites, 345 checks); keeps going after a failure
+make e2e            # every suite, one aggregate (18 suites, 392 checks); keeps going after a failure
 harness doctor      # wiring check; --live also calls each model provider once
 ```
 
@@ -125,20 +125,21 @@ do not bypass it.
 
 ## Known gaps (do not claim these)
 
-- **Server-hosted tool loops** — custom tool calling is built, in the App SDK: your handlers, the
-  model calls them, every call journaled with a side-effect mode. What the harness does not do is
-  execute tools mid-run: `model_call` and the OpenAI-compatible shim pass `tools`/`tool_choice`
-  through and return `tool_calls`; the caller runs them. A hosted run cannot call your backend API
-  by itself.
+- **Tool catalogues > 8 in hosted agents** — `workflow: "agent"` accepts up to 8 inline
+  tools; the SDK's catalogued `load_tool` path is local-only. Tiered tool loading in the
+  hosted loop is future work.
+- **Built-in compute/browser** — hosted agents execute app-owned HTTP tools or
+  app-submitted client tool results; arbitrary code/browser sandboxes are not built in.
 - **Video as a chat part** — no chat completion provider accepts video. A clip reaches a model through
   Fal's video understanding (a journaled `video.describe` step) or through caller-supplied frames; the
   user turn never carries video bytes.
 - **Duplex / streaming audio** — audio in (transcribe) and out (TTS) work; a live voice call does not.
 - **Push to a native app** — delivery is Expo Push today; native apps read the inbox.
-- **Custom multi-step pipelines** — four workflows exist: `chat`, `studio_job`, `subscription_audit`,
-  `model_call` (the generic one-model invocation behind `POST /v1/models/{capability}`).
+- **Custom multi-step pipelines** — five workflows exist: `chat`, `agent` (hosted tool loop),
+  `studio_job`, `subscription_audit`, `model_call` (the generic one-model invocation behind
+  `POST /v1/models/{capability}`).
 - **Semantic caching** — only exact (hash) caching.
 - **Multi-region, SLA, BYOC** — single region; BYOC is a documented boundary, not a feature.
 
 Everything listed as shipped and tested in this repository's e2e suites is real and exercised:
-`make e2e` runs all 17 suites.
+`make e2e` runs all 18 suites.

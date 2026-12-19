@@ -42,7 +42,7 @@ The agent-reader entry point is [`AGENTS.md`](AGENTS.md); the same content is at
 ```bash
 make setup    # node deps + SDK build + cargo build
 make dev      # postgres, minio(S3), migrations, 2 demo apps, API, worker, signal sink
-make e2e      # 17 suites, 345 checks; includes killing the worker mid-job
+make e2e      # 18 suites, 392 checks; includes killing the worker mid-job
 make ios      # demo app in the iOS simulator     (android: make android)
 ```
 
@@ -144,7 +144,7 @@ Sign in with two different user ids to see the isolation proof — the second us
 ## Prove it
 
 ```bash
-make e2e            # 17 suites · 345 checks: App Harness, workbench, BYOK, lifecycle, cloud, stage-0 (~5 min)
+make e2e            # 18 suites · 392 checks: App Harness, agent, workbench, BYOK, lifecycle, cloud, stage-0 (~5 min)
 make e2e-workbench  # control plane: 16 checks (apps, keys, audit, rotation, CLI)
 make e2e-docker     # container path: 9 checks, includes killing the worker *container*
 ```
@@ -221,6 +221,22 @@ leftspin init --api https://<your-url> --admin-key <ADMIN_KEY> \
 
 Full guide, including the production boot guard and backups: [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
+## Agents with your own tools
+
+`workflow: "agent"` runs a bounded, journaled model ↔ tool loop: declare tools in the
+app context with an `http` endpoint (HMAC-signed, SSRF-checked, idempotency keyed) or
+`executor: client` (the run parks and the app submits the result), with `idempotent` /
+`reconcilable` / `unreconcilable` side-effect modes and optional human approvals.
+
+```bash
+curl -sX POST $API/v1/runs -H "authorization: Bearer $JWT" -H 'content-type: application/json' \
+  -d '{"workflow":"agent","input":{"message":"book me a flight to Lisbon"}}'
+```
+
+Events stream `tool.call` / `tool.completed` / `tool.failed`; `GET /v1/runs/:id` shows
+the tool journal. OpenAI-compatible `/v1/chat/completions` stays raw pass-through.
+Details: [`docs/AGENT_TOOL_CALLS.md`](docs/AGENT_TOOL_CALLS.md).
+
 ## Scheduling, webhooks, replay, cache
 
 ```bash
@@ -246,7 +262,7 @@ Client routes take `Authorization: Bearer <user JWT>`; admin routes take `x-secr
 | Method + path | Purpose |
 |---|---|
 | `POST /v1/session` | publishable key + external user id → short-lived JWT |
-| `POST /v1/runs` | start `chat`, `studio_job`, or `subscription_audit` (idempotency key optional) |
+| `POST /v1/runs` | start `chat`, `agent`, `studio_job`, `subscription_audit` or `model_call` (idempotency key optional) |
 | `GET /v1/runs` · `GET /v1/runs/{id}` | list / run + steps + approvals + artifacts + side effects |
 | `GET /v1/runs/{id}/events` | SSE: `?after=<seq>`, honours `Last-Event-ID` |
 | `POST /v1/runs/{id}/approve` · `/cancel` | human-in-the-loop decision; cancel is final |
@@ -362,7 +378,8 @@ returns **zero rows**. That is the second isolation wall working — and the mos
 crates/harness/          Rust crate `harness`, binary `harness`: API + worker, engine, workflows, providers
   src/api/               HTTP surface (axum handlers)
   src/engine/            durable executor: journal, replay, leases, dispatch
-  src/workflows/         chat · studio_job · subscription_audit
+  src/workflows/         chat · agent · studio_job · subscription_audit · model_call
+  src/tools.rs           hosted tool schemas, idempotency key, SSRF-checked HTTP executor
   src/providers/         LLM (OpenRouter/mock) · media (fal/mock) · PNG encoder
   migrations/            schema, roles + RLS policies, dispatcher functions
 packages/client-ts/            leftspin-client (TypeScript)
@@ -468,6 +485,7 @@ product.
 
 | Doc | What's in it |
 |---|---|
+| [`docs/AGENT_TOOL_CALLS.md`](docs/AGENT_TOOL_CALLS.md) | hosted agents: tool declarations, signed webhooks, client tools, approvals, crash modes |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | engine semantics, isolation model, DDIA properties, failure modes |
 | [`docs/SDK_HARNESS_CONTRACT.md`](docs/SDK_HARNESS_CONTRACT.md) | the HTTP and artifact contract between the App SDK and the service |
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | one-container deploy on a VPS or a laptop, backups and the production guard |
