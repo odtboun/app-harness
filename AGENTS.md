@@ -125,7 +125,11 @@ do not bypass it.
 
 ## Known gaps (do not claim these)
 
-- **Tool calling / agent loops** — a run cannot call the app's own API mid-flight.
+- **Server-hosted tool loops** — custom tool calling is built, in the App SDK: your handlers, the
+  model calls them, every call journaled with a side-effect mode. What the harness does not do is
+  execute tools mid-run: `model_call` and the OpenAI-compatible shim pass `tools`/`tool_choice`
+  through and return `tool_calls`; the caller runs them. A hosted run cannot call your backend API
+  by itself.
 - **Video as a chat part** — no chat completion provider accepts video. A clip reaches a model through
   Fal's video understanding (a journaled `video.describe` step) or through caller-supplied frames; the
   user turn never carries video bytes.
