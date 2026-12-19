@@ -8,6 +8,7 @@ use crate::providers::llm::{LlmRequest, Msg};
 use crate::providers::media::ImageRequest;
 use crate::AppError;
 
+pub mod agent;
 pub mod chat;
 pub mod model_call;
 pub mod studio;
@@ -48,6 +49,7 @@ pub fn artifact_key(
 pub async fn dispatch(ctx: &mut RunCtx) -> Result<Value, AppError> {
     match ctx.run.workflow.as_str() {
         "chat" => chat::run(ctx).await,
+        "agent" => agent::run(ctx).await,
         "studio_job" => studio::run(ctx).await,
         "subscription_audit" => subscriptions::run(ctx).await,
         // One capability, one binding, one journaled step (`MODEL_BINDINGS.md` §5). It

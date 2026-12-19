@@ -1,4 +1,4 @@
-.PHONY: link-cli help setup dev stop seed migrate build test-swift e2e e2e-workbench e2e-stage0 e2e-docker smoke doctor clean-reset ios android up down logs keys docker-keys backup drill
+.PHONY: link-cli help setup dev stop seed migrate build test-swift e2e e2e-agent e2e-workbench e2e-stage0 e2e-docker smoke doctor clean-reset ios android up down logs keys docker-keys backup drill
 
 help:
 	@echo "first run:   make setup && make dev"
@@ -6,7 +6,7 @@ help:
 	@echo "make setup    install node deps + build the SDK and the Rust binaries"
 	@echo "make dev      boot the native sandbox (postgres, minio, api, worker, sink)"
 	@echo "make stop     stop api + worker + sink"
-	@echo "make e2e      17 suites · 345 checks (kill/restart, retry, stream reconnect, isolation, BYOK, lifecycle)"
+	@echo "make e2e      18 suites · 392 checks (kill/restart, retry, stream reconnect, isolation, BYOK, agents, lifecycle)"
 	@echo "make e2e-workbench  16 control-plane checks (apps, keys, audit, rotation, CLI)"
 	@echo "make ios      open the demo app in the iOS simulator (Android: make android)"
 	@echo "make doctor   check local wiring"
@@ -85,7 +85,10 @@ e2e-workbench:
 e2e-stage0:
 	@node e2e/stage0.mjs
 
-# model_call honours the active app context (item 4)
+# the hosted agent loop: durable runs, self-hostable, keys off the device
+e2e-agent:
+	@node e2e/agent.mjs
+
 e2e-context:
 	@node e2e/context.mjs
 

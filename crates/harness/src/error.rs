@@ -58,6 +58,22 @@ pub enum AppError {
     /// 403 so a client can stop retrying; data is untouched until re-enabled or deleted.
     #[error("{0}")]
     AppDisabled(String),
+    /// `tool_indeterminate` — a side-effecting tool was in flight across a crash and
+    /// its mode is `unreconcilable`; the run fails rather than executing it again.
+    #[error("{0}")]
+    ToolIndeterminate(String),
+    /// `tool_invalid` — a hosted tool declaration / executor configuration is invalid.
+    #[error("{0}")]
+    ToolInvalid(String),
+    /// `tool_args_invalid` — arguments did not match the tool's declared JSON schema.
+    #[error("{0}")]
+    ToolArgsInvalid(String),
+    /// `tool_loop_exceeded` — the model kept asking for tools past the bounded loop.
+    #[error("{0}")]
+    ToolLoopExceeded(String),
+    /// `tool_unavailable` — a client-side tool is not available on this deployment.
+    #[error("{0}")]
+    ToolUnavailable(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
     #[error(transparent)]
@@ -104,10 +120,29 @@ impl AppError {
             AppError::MediaProviderError(_) => "media_provider_error",
             AppError::ProviderError(_) => "provider_error",
             AppError::ModelUnsupported(_) => "model_unsupported",
+            AppError::ToolIndeterminate(_) => "tool_indeterminate",
+            AppError::ToolInvalid(_) => "tool_invalid",
+            AppError::ToolArgsInvalid(_) => "tool_args_invalid",
+            AppError::ToolLoopExceeded(_) => "tool_loop_exceeded",
+            AppError::ToolUnavailable(_) => "tool_unavailable",
             AppError::AppDisabled(_) => "app_disabled",
             AppError::Sqlx(sqlx::Error::RowNotFound) => "not_found",
             _ => "internal_error",
         }
+    }
+
+    /// Errors that must not be retried by the worker. A retry after an
+    /// `unreconcilable` intent would be exactly the double side effect the mode
+    /// exists to prevent.
+    pub fn is_fatal(&self) -> bool {
+        matches!(
+            self,
+            AppError::ToolIndeterminate(_)
+                | AppError::ToolInvalid(_)
+                | AppError::ToolArgsInvalid(_)
+                | AppError::ToolLoopExceeded(_)
+                | AppError::ToolUnavailable(_)
+        )
     }
 }
 
@@ -134,6 +169,11 @@ impl IntoResponse for AppError {
             // A capability this deployment cannot run is a request the caller can fix by
             // asking `GET /v1/models` — not a server fault.
             AppError::ModelUnsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::ToolIndeterminate(_) => StatusCode::BAD_GATEWAY,
+            AppError::ToolInvalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::ToolArgsInvalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::ToolLoopExceeded(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::ToolUnavailable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::AppDisabled(_) => StatusCode::FORBIDDEN,
             AppError::Sqlx(sqlx::Error::RowNotFound) => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,

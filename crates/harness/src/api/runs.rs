@@ -16,7 +16,13 @@ use crate::engine::worker::enqueue_signal;
 use crate::state::AppState;
 use crate::AppError;
 
-const WORKFLOWS: [&str; 4] = ["chat", "studio_job", "subscription_audit", "model_call"];
+const WORKFLOWS: [&str; 5] = [
+    "chat",
+    "agent",
+    "studio_job",
+    "subscription_audit",
+    "model_call",
+];
 
 /// Task shapes from the harness (T1–T9). Recorded so cost and latency can be
 /// attributed per workload later; nothing branches on them yet.
@@ -150,7 +156,7 @@ pub async fn create(
     // queued when the app has no key and the deployment has none either.
     if matches!(
         body.workflow.as_str(),
-        "chat" | "studio_job" | "subscription_audit"
+        "chat" | "agent" | "studio_job" | "subscription_audit"
     ) {
         let (preset, key) =
             crate::workflows::resolve_text_key(&state.pool, &state.cfg, &tenant, &app_cfg).await?;
@@ -599,6 +605,16 @@ pub async fn get_one(
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
+    let tool_calls: Vec<Value> = sqlx::query_scalar(
+        "select jsonb_build_object('call_id', call_id, 'tool', tool, 'args', args,
+            'mode', mode, 'executor', executor, 'status', status, 'result', result,
+            'error', error, 'round', round, 'idx', idx, 'idempotency_key', idempotency_key,
+            'created_at', created_at, 'finished_at', finished_at)
+         from tool_calls where run_id = $1 order by round, idx",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
 
     Ok(Json(json!({
@@ -608,6 +624,7 @@ pub async fn get_one(
         "artifacts": artifacts,
         "side_effects": side_effects,
         "usage": usage,
+        "tool_calls": tool_calls,
     })))
 }
 
@@ -851,6 +868,124 @@ pub async fn approve(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct ToolResultRequest {
+    #[serde(default)]
+    pub result: Option<Value>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Phase 4: a client-executed tool posts its result here. The tool row is the
+/// journal; a duplicate submission returns the recorded success, a submission for
+/// a finished/canceled call is a conflict, and the worker is woken by a signal.
+pub async fn submit_tool_result(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((id, call_id)): Path<(Uuid, String)>,
+    Json(body): Json<ToolResultRequest>,
+) -> Result<Json<Value>, AppError> {
+    let tenant = Tenant::user(user.app_id, user.user_id);
+    let error_text = body.error.filter(|e| !e.trim().is_empty());
+    if error_text.is_none() && body.result.as_ref().is_none_or(|v| v.is_null()) {
+        return Err(AppError::BadRequest(
+            "provide result (non-null) or error".into(),
+        ));
+    }
+    let mut tx = db::begin(&state.pool, &tenant).await?;
+    let row: Option<(String, i32, String)> = sqlx::query_as(
+        "select status, max_result_bytes, tool from tool_calls
+          where run_id = $1 and call_id = $2 and app_id = $3 and user_id = $4",
+    )
+    .bind(id)
+    .bind(&call_id)
+    .bind(user.app_id)
+    .bind(user.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((status, max_bytes, tool)) = row else {
+        tx.commit().await?;
+        return Err(AppError::NotFound(format!(
+            "tool call not found: {call_id}"
+        )));
+    };
+    if status == "completed" {
+        tx.commit().await?;
+        return Ok(Json(
+            json!({ "ok": true, "duplicate": true, "call_id": call_id }),
+        ));
+    }
+    if !matches!(status.as_str(), "waiting" | "pending") {
+        tx.commit().await?;
+        return Err(AppError::Conflict(format!("tool call is already {status}")));
+    }
+    if let Some(result) = &body.result {
+        let size = serde_json::to_vec(result).map(|v| v.len()).unwrap_or(0);
+        if size > max_bytes as usize {
+            tx.commit().await?;
+            return Err(AppError::BadRequest(format!(
+                "tool result is {size} bytes, over the tool's {max_bytes}-byte cap"
+            )));
+        }
+    }
+    let new_status = if error_text.is_some() {
+        "failed"
+    } else {
+        "completed"
+    };
+    sqlx::query(
+        "update tool_calls
+            set status = $3, result = coalesce($4, result), error = coalesce($5, error),
+                finished_at = now(), updated_at = now()
+          where run_id = $1 and call_id = $2 and status in ('waiting','pending')",
+    )
+    .bind(id)
+    .bind(&call_id)
+    .bind(new_status)
+    .bind(&body.result)
+    .bind(&error_text)
+    .execute(&mut *tx)
+    .await?;
+    let event = if new_status == "completed" {
+        json!({ "call_id": call_id, "tool": tool, "result": body.result })
+    } else {
+        json!({ "call_id": call_id, "tool": tool, "error": error_text })
+    };
+    let event_type = if new_status == "completed" {
+        "tool.completed"
+    } else {
+        "tool.failed"
+    };
+    db::emit_event_in(&mut tx, &tenant, id, event_type, event).await?;
+    tx.commit().await?;
+
+    enqueue_signal(
+        &state,
+        &tenant,
+        id,
+        &format!("tool:{call_id}"),
+        json!({ "call_id": call_id }),
+    )
+    .await?;
+    db::ledger_append(
+        &state.pool,
+        &tenant,
+        Some(id),
+        "user",
+        "tool.result_submitted",
+        "tool",
+        json!({ "call_id": call_id, "status": new_status }),
+    )
+    .await
+    .ok();
+    Ok(Json(json!({
+        "ok": true,
+        "run_id": id,
+        "call_id": call_id,
+        "status": new_status,
+    })))
+}
+
 pub async fn cancel(
     State(state): State<AppState>,
     user: AuthUser,
@@ -868,6 +1003,18 @@ pub async fn cancel(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    if updated > 0 {
+        sqlx::query(
+            "update tool_calls set status='expired', error='run canceled', finished_at=now(),
+                    updated_at=now()
+              where run_id=$1 and app_id=$2 and user_id=$3 and status in ('pending','waiting')",
+        )
+        .bind(id)
+        .bind(user.app_id)
+        .bind(user.user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     if updated == 0 {
         return Err(AppError::Conflict("run is not cancellable".into()));

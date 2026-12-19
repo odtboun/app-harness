@@ -18,6 +18,7 @@ pub mod secrets;
 pub mod seed;
 pub mod signals;
 pub mod state;
+pub mod tools;
 pub mod workbench;
 pub mod workflows;
 

@@ -56,6 +56,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/runs/{id}/approve", post(runs::approve))
         .route("/v1/runs/{id}/cancel", post(runs::cancel))
         .route(
+            "/v1/runs/{id}/tools/{call_id}/result",
+            post(runs::submit_tool_result),
+        )
+        .route(
             "/v1/schedules",
             get(schedules::list).post(schedules::create),
         )

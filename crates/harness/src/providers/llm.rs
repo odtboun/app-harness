@@ -737,6 +737,50 @@ pub fn prompt_text(req: &LlmRequest) -> String {
         .join("\n")
 }
 
+/// One tool call per turn by default. When the user's turn contains the test marker
+/// `[multi]`, propose the first two declared tools in the same round — the shape
+/// the agent workflow must drain before the next model call.
+fn mock_tool_calls(req: &LlmRequest) -> Vec<(String, String)> {
+    let raw_user = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.clone())
+        .or_else(|| {
+            req.raw_messages.as_ref().and_then(|raw| {
+                raw.iter()
+                    .rev()
+                    .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+                    .and_then(|m| m.get("content").and_then(|c| c.as_str()))
+                    .map(str::to_string)
+            })
+        })
+        .unwrap_or_default();
+    if raw_user.contains("[multi]") && req.tools.len() >= 2 {
+        let names: Vec<String> = req
+            .tools
+            .iter()
+            .take(2)
+            .filter_map(|tool| tool.pointer("/function/name").and_then(|n| n.as_str()))
+            .map(str::to_string)
+            .collect();
+        if names.len() == 2 {
+            return vec![
+                (
+                    names[0].clone(),
+                    json!({ "query": "parallel a" }).to_string(),
+                ),
+                (
+                    names[1].clone(),
+                    json!({ "query": "parallel b" }).to_string(),
+                ),
+            ];
+        }
+    }
+    vec![mock_tool_call(req)]
+}
+
 fn mock_tool_call(req: &LlmRequest) -> (String, String) {
     let name = req
         .tools
@@ -853,7 +897,15 @@ impl Llm for MockLlm {
         // A model with tools in front of it asks for one, then — once the caller has sent
         // the result back as `role: "tool"` — answers in text. That two-turn shape is what
         // the OpenAI shim's tests need, and it is what a real model does.
-        let already_has_result = req.messages.iter().any(|m| m.role == "tool");
+        let already_has_result = req.messages.iter().any(|m| m.role == "tool")
+            || req
+                .raw_messages
+                .as_ref()
+                .map(|raw| {
+                    raw.iter()
+                        .any(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"))
+                })
+                .unwrap_or(false);
         let wants_tool = !req.tools.is_empty()
             && !already_has_result
             && req
@@ -864,26 +916,31 @@ impl Llm for MockLlm {
                 .unwrap_or(true);
 
         if wants_tool {
-            let (name, arguments) = mock_tool_call(&req);
-            // stream the arguments in fragments, the way a provider does
-            let mut rest = arguments.as_str();
-            let mut first = true;
-            while !rest.is_empty() {
-                let take = rest
-                    .char_indices()
-                    .nth(5)
-                    .map(|(i, _)| i)
-                    .unwrap_or(rest.len());
-                let (chunk, tail) = rest.split_at(take);
-                delta(LlmDelta::ToolCall {
-                    index: 0,
-                    id: first.then(|| "call_mock_1".to_string()),
-                    name: first.then(|| name.clone()),
-                    arguments: chunk.to_string(),
-                });
-                first = false;
-                rest = tail;
-                tokio::time::sleep(Duration::from_millis(11)).await;
+            let proposed = mock_tool_calls(&req);
+            let mut calls = Vec::with_capacity(proposed.len());
+            for (ci, (name, arguments)) in proposed.iter().enumerate() {
+                let id = format!("call_mock_{}", ci + 1);
+                // stream the arguments in fragments, the way a provider does
+                let mut rest = arguments.as_str();
+                let mut first = true;
+                while !rest.is_empty() {
+                    let take = rest
+                        .char_indices()
+                        .nth(5)
+                        .map(|(i, _)| i)
+                        .unwrap_or(rest.len());
+                    let (chunk, tail) = rest.split_at(take);
+                    delta(LlmDelta::ToolCall {
+                        index: ci as i64,
+                        id: first.then(|| id.clone()),
+                        name: first.then(|| name.clone()),
+                        arguments: chunk.to_string(),
+                    });
+                    first = false;
+                    rest = tail;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                calls.push(ToolCall::function(id, name.clone(), arguments.clone()));
             }
             let tokens_in = i64::from(crate::prompt::estimate_tokens(&prompt_text(&req)));
             return Ok(LlmOutput {
@@ -896,7 +953,7 @@ impl Llm for MockLlm {
                 cached: false,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
-                tool_calls: vec![ToolCall::function("call_mock_1", name, arguments)],
+                tool_calls: calls,
                 finish_reason: "tool_calls".into(),
             });
         }
@@ -922,12 +979,17 @@ impl Llm for MockLlm {
         // key is the *leading* system segment (the app prefix), not the whole message
         // array — every user of an app shares that prefix and its cost. Without this
         // the offline suite cannot assert the one number the caching claim rests on.
-        let prefix = req
-            .messages
-            .first()
-            .filter(|m| m.role == "system")
-            .map(|m| m.content.clone())
-            .unwrap_or_default();
+        let prefix = if let Some(m) = req.messages.first().filter(|m| m.role == "system") {
+            m.content.clone()
+        } else {
+            req.raw_messages
+                .as_ref()
+                .and_then(|raw| raw.first())
+                .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("system"))
+                .and_then(|m| m.get("content").and_then(|c| c.as_str()))
+                .map(str::to_string)
+                .unwrap_or_default()
+        };
         let prefix_read = i64::from(crate::prompt::estimate_tokens(&prefix));
         let prefix_hit = {
             let mut last = self.last_prefix.lock().expect("mock prefix lock");

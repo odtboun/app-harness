@@ -41,10 +41,69 @@ pub struct ToolDecl {
     pub mode: String,
     #[serde(default)]
     pub hot: bool,
+    /// Hosted execution: `http` (default when `endpoint` is set) or `client`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<String>,
+    /// HTTPS endpoint the harness calls for an `http` tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Name of an `app_secrets` row used to HMAC-sign the outbound call. The
+    /// value never enters the prompt, args, journal or model context.
+    #[serde(
+        default,
+        rename = "secret_ref",
+        alias = "secret",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_result_bytes: Option<usize>,
+    /// `true` / `"always"` gates the call behind the existing approval row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Value>,
+    /// Optional per-call price used for run accounting (`usage_records`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micros: Option<i64>,
 }
 
 fn default_mode() -> String {
     "idempotent".into()
+}
+
+impl ToolDecl {
+    pub fn mode(&self) -> &str {
+        match self.mode.as_str() {
+            "reconcilable" | "unreconcilable" => self.mode.as_str(),
+            _ => "idempotent",
+        }
+    }
+
+    pub fn executor(&self) -> &str {
+        match self.executor.as_deref().unwrap_or("http") {
+            "client" => "client",
+            _ => "http",
+        }
+    }
+
+    pub fn timeout_ms(&self) -> u64 {
+        self.timeout_ms.unwrap_or(10_000).clamp(100, 60_000)
+    }
+
+    pub fn max_result_bytes(&self) -> usize {
+        self.max_result_bytes
+            .unwrap_or(65_536)
+            .clamp(256, 2 * 1024 * 1024)
+    }
+
+    pub fn needs_approval(&self) -> bool {
+        match &self.approval {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => s == "always" || s == "required",
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -445,6 +504,13 @@ mod tests {
                 schema: json!({ "type": "object", "properties": { "q": { "type": "string" } } }),
                 mode: "idempotent".into(),
                 hot: false,
+                executor: None,
+                endpoint: None,
+                secret: None,
+                timeout_ms: None,
+                max_result_bytes: None,
+                approval: None,
+                cost_micros: None,
             }],
             playbooks: Default::default(),
             version: 1,
@@ -546,6 +612,13 @@ mod tests {
                 schema: json!({ "type": "object" }),
                 mode: "idempotent".into(),
                 hot: false,
+                executor: None,
+                endpoint: None,
+                secret: None,
+                timeout_ms: None,
+                max_result_bytes: None,
+                approval: None,
+                cost_micros: None,
             })
             .collect();
         assert!(app_prefix(&ctx).is_err());

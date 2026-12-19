@@ -34,6 +34,7 @@ const STEPS = [
   { name: "workbench", cmd: ["node", "e2e/workbench.mjs"] },
   { name: "stage-0", cmd: ["node", "e2e/stage0.mjs"] },
   { name: "context", cmd: ["node", "e2e/context.mjs"] },
+  { name: "agent", cmd: ["node", "e2e/agent.mjs"] },
   { name: "openai-compat", cmd: ["node", "e2e/openai-compat.mjs"] },
   { name: "partner", cmd: ["node", "e2e/partner.mjs"] },
   { name: "admin-ui", cmd: ["node", "e2e/ui.mjs"] },

@@ -211,6 +211,21 @@ impl RunCtx {
                 Ok(value)
             }
             Err(err) => {
+                // A workflow that suspends (approval, timer, client tool) is parked,
+                // not failed: the step row stays `suspended` and the body runs again
+                // after the wake-up, consulting its own idempotent rows.
+                if is_suspend(&err).is_some() {
+                    let mut tx = db::begin(&self.pool, &self.tenant).await?;
+                    sqlx::query(
+                        "update run_steps set status='suspended' where run_id=$1 and name=$2",
+                    )
+                    .bind(self.run.id)
+                    .bind(name)
+                    .execute(&mut *tx)
+                    .await?;
+                    tx.commit().await?;
+                    return Err(err);
+                }
                 self.fail_step(name, &err.to_string()).await?;
                 self.emit(
                     "step.failed",
@@ -488,7 +503,7 @@ impl RunCtx {
     }
 }
 
-fn suspend_now(
+pub fn suspend_now(
     reason: String,
     wake_at: Option<chrono::DateTime<chrono::Utc>>,
     waiting_on: Value,

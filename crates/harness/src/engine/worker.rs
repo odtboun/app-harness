@@ -229,7 +229,10 @@ async fn execute(
             }
 
             let attempts = run.attempts + 1;
-            if attempts >= engine::MAX_ATTEMPTS {
+            // Fatal errors (an unreconcilable tool whose effect is unknown, a
+            // tool-loop ceiling, a malformed tool declaration) must never be
+            // retried: the retry is the second side effect.
+            if attempts >= engine::MAX_ATTEMPTS || err.is_fatal() {
                 let mut tx = db::begin(&state.pool, &tenant).await?;
                 sqlx::query(
                     "update runs set status = 'failed', error = $3, finished_at = now(),
