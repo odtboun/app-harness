@@ -145,6 +145,12 @@ pub async fn emit_event_in(
     event_type: &str,
     data: Value,
 ) -> Result<i32, crate::AppError> {
+    // Parallel tool work inside one run emits events concurrently; serialize the
+    // per-run sequence allocation so `max(seq)+1` cannot race into a unique-key error.
+    sqlx::query("select pg_advisory_xact_lock(hashtext($1))")
+        .bind(run_id.to_string())
+        .execute(&mut **tx)
+        .await?;
     // The journal is append-only by trigger: a secret written here is permanent.
     let data = crate::redact::value(&data);
     let seq: i32 = sqlx::query_scalar(

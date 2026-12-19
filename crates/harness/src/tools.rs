@@ -665,4 +665,43 @@ mod tests {
         assert!(!blocked_ip("1.1.1.1".parse().unwrap()));
         assert!(blocked_ip("::1".parse().unwrap()));
     }
+
+    #[tokio::test]
+    async fn check_endpoint_blocks_loopback_in_production_but_allows_dev() {
+        let url = reqwest::Url::parse("http://127.0.0.1:9000/tool").unwrap();
+        assert!(check_endpoint(&url, false).await.is_ok());
+        let err = check_endpoint(&url, true).await.unwrap_err();
+        assert!(err.to_string().contains("blocked address"), "{err}");
+    }
+
+    #[test]
+    fn declaration_validation_requires_an_https_endpoint_for_http_tools() {
+        let decl = crate::prompt::ToolDecl {
+            name: "echo".into(),
+            description: "echo".into(),
+            schema: json!({ "type": "object" }),
+            mode: "idempotent".into(),
+            hot: false,
+            executor: None,
+            endpoint: None,
+            secret: None,
+            timeout_ms: None,
+            max_result_bytes: None,
+            approval: None,
+            cost_micros: None,
+        };
+        assert!(validate_decl(&decl, false).is_err());
+        let mut with_http = decl.clone();
+        with_http.endpoint = Some("http://example.com/tool".into());
+        assert!(validate_decl(&with_http, false).is_ok());
+        assert!(validate_decl(&with_http, true).is_err());
+        let mut with_https = decl.clone();
+        with_https.endpoint = Some("https://example.com/tool".into());
+        assert!(validate_decl(&with_https, true).is_ok());
+        let client = crate::prompt::ToolDecl {
+            executor: Some("client".into()),
+            ..decl
+        };
+        assert!(validate_decl(&client, true).is_ok());
+    }
 }
