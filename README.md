@@ -68,7 +68,8 @@ A server-side execution layer a mobile app plugs into:
 | Metering per protected user, quota enforcement, cost per run | Guessing your unit economics |
 | Conversion events (Meta-CAPI-shaped) with dedup and an outbox | Double-counted events that hurt ad optimisation |
 
-**Not** an agent framework, not a BaaS, not an MMP. The agent/harness stays yours; we run it.
+**Not** an agent framework, not a BaaS, not an MMP. It is the harness your agent runs on — you bring
+the context and tools, it runs the loop: durable, isolated per user, metered, with approvals.
 
 ---
 
